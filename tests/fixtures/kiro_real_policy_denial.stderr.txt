@@ -1,0 +1,3 @@
+Warning: Kiro CLI is running as Administrator. Tools and commands have elevated access to files and system settings. Restart in a terminal without administrator privileges unless elevated access is intentional.
+Hide this warning: kiro-cli settings app.warnOnElevatedPrivileges false
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=fs_write to auto-approve this tool, or --trust-all-tools to auto-approve every tool.

@@ -34,7 +34,9 @@ _SAFE_SERVER_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 class CodexAdapter(BaseAgentAdapter):
     adapter_name = "codex"
     default_executable = "codex"
-    fallback_executables = [r"%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe"]
+    # The Codex desktop app ships and auto-updates its own CLI. A `codex` on PATH installed with
+    # npm can be much older (0.46 on the reference machine) and unable to read ~/.codex/config.toml.
+    preferred_executables = [r"%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe"]
     default_permission_args = {
         "read_only": ["-c", "sandbox_mode=read-only", "-c", "approval_policy=never"],
         "workspace_write": ["-c", "sandbox_mode=workspace-write", "-c", "approval_policy=never"],
@@ -47,11 +49,12 @@ class CodexAdapter(BaseAgentAdapter):
         },
         "workspace_write": {
             "cli": "sandbox_mode=workspace-write, approval_policy=never",
-            "os": "Codex Windows sandbox limits writes to the worktree; commands run sandboxed without network",
+            "os": "Codex Windows sandbox limits writes to the worktree and %TEMP%; commands run sandboxed without network",
         },
         "restricted_exec": {
-            "cli": "same as workspace_write: Codex runs build/test commands inside its sandbox",
-            "os": "Codex Windows sandbox limits writes to the worktree",
+            "cli": "same as workspace_write: Codex runs build/test commands inside its sandbox, no approvals",
+            "os": "Codex Windows sandbox: writes limited to the worktree plus %TEMP%; no network. The elevated sandbox runs "
+                  "as a separate Windows user, so toolchains installed under your user profile (e.g. per-user Python) are not visible",
         },
     }
 
@@ -80,7 +83,8 @@ class CodexAdapter(BaseAgentAdapter):
 
             raise BridgeError(
                 "config_error",
-                f"codex cannot load its config (CLI may be older than ~/.codex/config.toml): {text[:300]}",
+                f"{exe.path} cannot load ~/.codex/config.toml (this CLI is probably older than the config; "
+                "use the Codex desktop app's bundled CLI or upgrade this one): {text[:300]}",
             )
         if code is None:
             return None, "`codex login status` timed out"
@@ -145,6 +149,7 @@ class CodexAdapter(BaseAgentAdapter):
         elif kind == "turn.completed":
             state.completed = True
             state.agent_status = "success"
+            state.extra["reported"] = "turn.completed"
             state.usage = obj.get("usage")
             events.append(AgentEvent(event_type="agent.usage", payload={"usage": state.usage}))
         elif kind == "turn.failed":
@@ -152,6 +157,7 @@ class CodexAdapter(BaseAgentAdapter):
             if message not in state.errors:
                 state.errors.append(message)
             state.agent_status = "error"
+            state.extra["reported"] = "turn.failed"
             events.append(AgentEvent(event_type="agent.error", payload={"message": message}))
         elif kind == "error":
             message = str(obj.get("message") or "")
@@ -210,6 +216,7 @@ class CodexAdapter(BaseAgentAdapter):
         if exit_code == 0 and state.agent_status == "incomplete" and not state.errors:
             state.errors.append("codex exited without a turn.completed event")
         outcome = self.outcome_from_state(state, exit_code)
+        outcome.agent_reported = state.extra.get("reported")
         if outcome.agent_status == "error" and outcome.failure_kind is None:
             outcome.failure_kind = classify_error_text(outcome.error_message)
         if outcome.agent_status == "error" and outcome.failure_kind == FailureKind.PROCESS_ERROR and state.errors:

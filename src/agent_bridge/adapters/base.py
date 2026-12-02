@@ -138,19 +138,22 @@ class BaseAgentAdapter(ABC):
     #: official install locations tried when the executable is not configured explicitly and is
     #: not on PATH (an MCP client started before the CLI was installed keeps its old PATH).
     fallback_executables: ClassVar[list[str]] = []
+    #: tried BEFORE PATH when the executable is not configured explicitly (e.g. a self-updating
+    #: copy that is known to be newer than a package-manager copy on PATH).
+    preferred_executables: ClassVar[list[str]] = []
 
     @property
     def executable_name(self) -> str:
         return self.config.executable or self.default_executable
 
     def resolve(self) -> ResolvedExecutable | None:
-        found = resolve_executable(self.executable_name)
-        if found is None and self.executable_name == self.default_executable:
-            for candidate in self.fallback_executables:
-                found = resolve_executable(candidate)
-                if found:
-                    break
-        return found
+        if self.executable_name != self.default_executable:
+            return resolve_executable(self.executable_name)
+        for candidate in [*self.preferred_executables, self.executable_name, *self.fallback_executables]:
+            found = resolve_executable(candidate)
+            if found:
+                return found
+        return None
 
     def permission_args(self, profile: str) -> list[str]:
         if profile in self.config.permission_args:

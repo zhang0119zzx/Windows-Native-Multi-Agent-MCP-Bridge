@@ -9,7 +9,8 @@
     codex        -Scope workspace: edits <Workspace>\.codex\config.toml (project scope, trusted projects only)
                  -Scope user: uses `codex mcp add/remove` (writes ~/.codex/config.toml)
     kiro         edits ~/.kiro/settings/mcp.json (-Scope user) or <Workspace>\.kiro\settings\mcp.json
-    antigravity  edits ~/.gemini/antigravity/mcp_config.json (override with -ConfigPath)
+    antigravity  -Scope workspace: edits <Workspace>\.agents\mcp_config.json
+                 -Scope user: edits ~/.gemini/antigravity/mcp_config.json (App/IDE); -ConfigPath for any other file
 
   The registered command is:
     <repo>\.venv\Scripts\python.exe -m agent_bridge.server --supervisor <id> --config <cfg> --data-dir <dir>
@@ -84,6 +85,7 @@ function Update-JsonConfig([string]$path, [bool]$withAutoApprove) {
     if ($exists -and -not $Force) { Write-Host "'$ServerName' already registered in $path (use -Force to replace)"; return }
     $entry = [ordered]@{ command = $Py; args = $ServerArgs; env = [pscustomobject]@{}; disabled = $false }
     if ($withAutoApprove) { $entry['autoApprove'] = $AutoApprove }
+    if ($Client -eq 'antigravity') { $entry['timeoutSeconds'] = 600 }  # default per-tool-call limit is 180 s
     if ($PSCmdlet.ShouldProcess($path, "register MCP server '$ServerName'")) {
         Backup-File $path
         if ($exists) { $servers.PSObject.Properties.Remove($ServerName) }
@@ -194,7 +196,14 @@ switch ($Client) {
         Update-JsonConfig $path $true
     }
     'antigravity' {
-        $path = if ($ConfigPath) { $ConfigPath } else { Join-Path $HOME '.gemini\antigravity\mcp_config.json' }
+        if ($ConfigPath) { $path = $ConfigPath }
+        elseif ($Scope -eq 'workspace') {
+            if (-not $Workspace) { throw '-Workspace is required with -Scope workspace' }
+            $path = Join-Path $Workspace '.agents\mcp_config.json'
+        } else {
+            # Antigravity App / IDE. The Antigravity CLI (agy) uses ~/.gemini/config/mcp_config.json (pass -ConfigPath).
+            $path = Join-Path $HOME '.gemini\antigravity\mcp_config.json'
+        }
         Update-JsonConfig $path $false
     }
 }

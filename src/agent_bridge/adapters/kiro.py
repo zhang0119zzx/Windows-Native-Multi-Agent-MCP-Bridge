@@ -1,16 +1,28 @@
 """Kiro CLI adapter (``kiro-cli chat --v3 --no-interactive --output-format stream-json``).
 
-Built from the official headless documentation (https://kiro.dev/docs/cli/headless/).
-NOT yet verified on this machine: kiro-cli is not installed and Kiro CLI officially lists
-Windows 11 as its Windows requirement. The stream-json event schema is only partly documented
-(``runError``), so parsing is deliberately tolerant and unknown event types are reported back
-as warnings to make real-CLI verification easy.
+Verified with kiro-cli 3.8.1 on Windows 10 21H2 (see docs/agent-compatibility.md).
+
+Output: one JSON object per line. ``runStarted`` / ``sandboxStatus`` / ``sessionUpdate`` (ACP
+``session/update`` payloads: ``agent_message_chunk``, ``tool_call``, ``tool_call_update``,
+``session_info_update``) / ``metadata`` / ``runFinished`` or ``runError``.
+
+Permissions: ``--trust-tools`` only *adds* trust, and the user's own ``permissions.yaml`` may
+already allow shell commands or workspace writes. So each AgentBridge permission profile is a
+generated Kiro agent profile (``agentbridge-<profile>.json`` in the global Kiro agents
+directory) whose explicit deny rules win over any user allow rule (Kiro evaluates deny > ask >
+allow). The profile also sets ``includeMcpJson: false`` so a Kiro worker never loads MCP servers
+from mcp.json files, including AgentBridge itself.
 """
 
 from __future__ import annotations
 
+import json
+import logging
+import os
+from pathlib import Path
 from typing import Any
 
+from ..errors import BridgeError
 from ..models import AgentCapabilities, AgentEvent, FailureKind, RunOutcome
 from ..processes.windows import ResolvedExecutable, run_simple
 from .base import (
@@ -24,66 +36,119 @@ from .base import (
     validate_session_id,
 )
 
-_SESSION_KEYS = ("sessionId", "session_id", "conversationId", "conversation_id")
+log = logging.getLogger(__name__)
+
+PROFILE_PREFIX = "agentbridge-"
+
+#: Shell command patterns allowed in restricted_exec (Kiro shell patterns: ``*`` = any characters).
+#: Everything else is denied. Override with [agents.<id>.options].exec_commands.
+DEFAULT_EXEC_COMMANDS = [
+    "python *", "python3 *", "py *", "pytest*", "uv run *",
+    "node *", "npm test*", "npm run test*", "npm run build*", "npx vitest*", "npx jest*",
+    "dotnet build*", "dotnet test*", "cargo build*", "cargo test*", "go build*", "go test*",
+    "mvn test*", "mvn package*", "gradle test*", "gradle build*",
+    "git status*", "git diff*", "git log*", "git show*",
+]
+
+_DENY_COMMON = [
+    {"capability": "mcp", "effect": "deny"},
+    {"capability": "subagent", "effect": "deny"},
+    {"capability": "power", "effect": "deny"},
+]
 
 
-def _find_session(obj: Any, depth: int = 0) -> str | None:
-    if depth > 3 or not isinstance(obj, dict):
-        return None
-    for key in _SESSION_KEYS:
-        value = obj.get(key)
-        if isinstance(value, str) and value:
-            return value
-    for value in obj.values():
-        if isinstance(value, dict):
-            found = _find_session(value, depth + 1)
-            if found:
-                return found
-    return None
+TOOLCHAIN_COMMANDS = ("python", "py", "node", "git", "dotnet", "cargo", "go", "java", "mvn", "gradle", "uv")
 
 
-def _extract_text(data: Any) -> str | None:
-    if isinstance(data, str):
-        return data
-    if not isinstance(data, dict):
-        return None
-    for key in ("text", "delta", "content", "message", "response"):
-        value = data.get(key)
-        if isinstance(value, str):
-            return value
-        if isinstance(value, list):
-            parts = [p.get("text", "") for p in value if isinstance(p, dict)]
-            if any(parts):
-                return "".join(parts)
-        if isinstance(value, dict):
-            nested = _extract_text(value)
-            if nested:
-                return nested
-    return None
+def detect_toolchain_dirs() -> list[str]:
+    """Install folders of common build/test tools found on PATH (read-only grants for the sandbox)."""
+    import shutil
+
+    dirs: list[str] = []
+    for command in TOOLCHAIN_COMMANDS:
+        found = shutil.which(command)
+        if not found or found.lower().endswith(".ps1"):
+            continue
+        folder = Path(found).resolve().parent
+        if folder.name.lower() in ("scripts", "bin", "cmd") and folder.parent != folder.anchor:
+            folder = folder.parent  # e.g. Python312\Scripts, Git\cmd -> install root
+        text = str(folder)
+        # never grant the whole profile or a drive root
+        if folder == Path(folder.anchor) or folder == Path.home() or folder in Path.home().parents:
+            continue
+        if "windowsapps" in text.lower():
+            continue
+        if text not in dirs:
+            dirs.append(text)
+    return dirs
+
+
+def kiro_home() -> Path:
+    env = os.environ.get("KIRO_HOME")
+    return Path(env) if env else Path.home() / ".kiro"
+
+
+def build_profile(profile: str, exec_commands: list[str], exec_read_paths: list[str]) -> dict[str, Any]:
+    """Kiro agent profile for one AgentBridge permission profile."""
+    base: dict[str, Any] = {
+        "name": f"{PROFILE_PREFIX}{profile.replace('_', '-')}",
+        "description": f"Generated by AgentBridge for the {profile} permission profile. Do not edit; it is rewritten.",
+        "includeMcpJson": False,
+        "includePowers": False,
+    }
+    if profile == "read_only":
+        base["tools"] = ["read"]
+        rules = [{"capability": "fs_write", "effect": "deny"}, {"capability": "shell", "effect": "deny"}]
+    elif profile == "workspace_write":
+        base["tools"] = ["read", "write"]
+        rules = [
+            {"capability": "fs_write", "match": ["./**"], "effect": "allow"},
+            {"capability": "shell", "effect": "deny"},
+        ]
+    elif profile == "restricted_exec":
+        base["tools"] = ["read", "write", "shell"]
+        rules = [
+            {"capability": "fs_write", "match": ["./**"], "effect": "allow"},
+            {"capability": "shell", "match": list(exec_commands), "effect": "allow"},
+            {"capability": "shell", "match": ["*"], "exclude": list(exec_commands), "effect": "deny"},
+        ]
+        if exec_read_paths:
+            rules.append({"capability": "fs_read", "match": list(exec_read_paths), "effect": "allow"})
+    else:
+        raise BridgeError("invalid_permission_profile", f"no generated Kiro profile for {profile!r}")
+    base["permissions"] = {"rules": rules + _DENY_COMMON}
+    return base
+
+
+def _text_of(content: Any) -> str:
+    if isinstance(content, dict):
+        if content.get("type") == "text":
+            return str(content.get("text") or "")
+        return _text_of(content.get("content"))
+    if isinstance(content, list):
+        return "".join(_text_of(c) for c in content)
+    return ""
 
 
 class KiroAdapter(BaseAgentAdapter):
     adapter_name = "kiro"
     default_executable = "kiro-cli"
     fallback_executables = [r"%LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe", r"%ProgramFiles%\Kiro-Cli\kiro-cli.exe"]
-    default_permission_args = {
-        "read_only": ["--trust-tools=read,grep,glob"],
-        "workspace_write": ["--trust-tools=read,grep,glob,write"],
-        "restricted_exec": ["--trust-tools=read,grep,glob,write,shell", "--sandbox"],
-    }
+    default_permission_args: dict[str, list[str]] = {}  # generated per run, see permission_args()
     enforcement = {
         "read_only": {
-            "cli": "only read/grep/glob are trusted; other tool calls are denied in --no-interactive mode",
-            "os": "none (trusted tools may read outside the worktree)",
+            "cli": "generated agent profile agentbridge-read-only: read tools only; fs_write, shell, mcp, subagent denied (deny overrides user allow rules)",
+            "os": "none",
         },
         "workspace_write": {
-            "cli": "read/grep/glob/write trusted; shell denied",
-            "os": "none: a trusted write tool can write outside the worktree, so allowed_paths is guidance + audit only",
+            "cli": "profile agentbridge-workspace-write: file writes allowed under the worktree (./**); shell, mcp, subagent denied; "
+                   "writes elsewhere are not allowed and are refused in headless mode unless your own permissions.yaml allows them",
+            "os": "none",
         },
         "restricted_exec": {
-            "cli": "read/grep/glob/write/shell trusted; --sandbox makes the run fail if the local command sandbox cannot start",
-            "os": "Kiro local command sandbox covers shell commands only (built-in file tools run outside it); "
-                  "on Windows it needs a one-time administrator `/sandbox setup` (unverified on this machine)",
+            "cli": "profile agentbridge-restricted-exec: worktree writes plus an allow-list of build/test commands; every other command denied",
+            "os": "--sandbox: Kiro local command sandbox (default_blocked network, fs block mode); the run fails if it cannot start. "
+                  "Built-in file tools are outside the sandbox. On Windows, toolchains installed under your user profile may be invisible inside it",
         },
     }
 
@@ -94,10 +159,11 @@ class KiroAdapter(BaseAgentAdapter):
             session_resume=True,
             cancel=True,
             send_message=False,
-            verified_on_this_machine=False,
+            verified_on_this_machine=True,
             notes=[
                 "headless via `kiro-cli chat --v3 --no-interactive --output-format stream-json`, prompt on stdin",
-                "resume via `--resume-id <session_id>` (documented, unverified)",
+                "resume via `--resume-id <session_id>`",
+                "permissions via generated agent profiles agentbridge-<profile> in the global Kiro agents directory",
                 "ACP (`kiro-cli acp`) would enable mid-run input; planned for Phase 2",
             ],
         )
@@ -110,12 +176,72 @@ class KiroAdapter(BaseAgentAdapter):
             return None, "`kiro-cli whoami` timed out"
         return False, (err[:200] if err else "not logged in (run `kiro-cli login`)")
 
+    # ------------------------------------------------------------------ permissions
+    def _exec_commands(self) -> list[str]:
+        cmds = self.config.options.get("exec_commands", DEFAULT_EXEC_COMMANDS)
+        if not isinstance(cmds, list) or not all(isinstance(c, str) and c.strip() and c.strip() != "*" for c in cmds):
+            raise BridgeError("config_error", "options.exec_commands must be a list of command patterns (a bare '*' is not allowed)")
+        return [c.strip() for c in cmds]
+
+    def _exec_read_paths(self) -> list[str]:
+        """Read-only paths for sandboxed commands. Kiro's Windows sandbox runs in fs "block" mode,
+        where commands cannot even see toolchains outside the workspace (verified: `python` and
+        `node` were "not recognized" until their install folders were allowed for reading)."""
+        paths = self.config.options.get("exec_read_paths")
+        if paths is None:
+            paths = detect_toolchain_dirs()
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            raise BridgeError("config_error", "options.exec_read_paths must be a list of paths")
+        return [p.replace("\\", "/").rstrip("/") + "/**" for p in paths]
+
+    def profile_name(self, profile: str) -> str:
+        return f"{PROFILE_PREFIX}{profile.replace('_', '-')}"
+
+    def permission_args(self, profile: str) -> list[str]:
+        if profile in self.config.permission_args or profile == "custom":
+            return super().permission_args(profile)
+        if profile not in ("read_only", "workspace_write", "restricted_exec"):
+            raise BridgeError("capability_not_supported", f"kiro adapter has no mapping for permission profile {profile!r}")
+        args = ["--agent", self.profile_name(profile), "--trust-tools="]
+        if profile == "restricted_exec" and self.config.options.get("exec_os_sandbox", True):
+            args.append("--sandbox")
+        return args
+
+    def ensure_profile(self, profile: str) -> Path:
+        """Write the generated agent profile (only when its content changed)."""
+        data = build_profile(profile, self._exec_commands(), self._exec_read_paths())
+        agents_dir = kiro_home() / "agents"
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        path = agents_dir / f"{data['name']}.json"
+        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        if not path.is_file() or path.read_text(encoding="utf-8") != text:
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, path)
+        return path
+
+    @staticmethod
+    def check_no_shadow_profile(cwd: Path) -> None:
+        """A repository could ship .kiro/agents/agentbridge-*.json to replace our profile (workspace
+        agents take precedence and headless runs load workspace config without a trust prompt)."""
+        agents = cwd / ".kiro" / "agents"
+        if agents.is_dir():
+            shadows = sorted(p.name for p in agents.iterdir() if p.name.lower().startswith(PROFILE_PREFIX))
+            if shadows:
+                raise BridgeError(
+                    "unsafe_workspace",
+                    f"the repository contains Kiro agent profiles reserved for AgentBridge: {shadows}; "
+                    "they would override the worker's permission profile. Remove them from the repository.",
+                )
+
     async def build_command(self, request: RunRequest, exe: ResolvedExecutable) -> CommandSpec:
         args = ["chat", "--v3", "--no-interactive", "--output-format", "stream-json"]
-        args += self.permission_args(request.permission_profile)
-        agent = self.config.options.get("agent")
-        if agent:
-            args += ["--agent", str(agent)]
+        generated = request.permission_profile not in self.config.permission_args and request.permission_profile != "custom"
+        perm = self.permission_args(request.permission_profile)
+        if generated:
+            self.check_no_shadow_profile(request.cwd)
+            self.ensure_profile(request.permission_profile)
+        args += perm
         model = request.model or self.config.model
         if model:
             args += ["--model", model]
@@ -124,66 +250,135 @@ class KiroAdapter(BaseAgentAdapter):
         args += list(self.config.extra_args)
         return CommandSpec(args=args, stdin=request.prompt.encode("utf-8"))
 
+    # ------------------------------------------------------------------ parsing
     def new_state(self) -> ParseState:
         state = ParseState()
-        state.extra["chunks"] = []
+        state.extra.update(chunks=[], tools={}, denials=[])
         return state
 
     def parse_stdout_line(self, line: str, state: ParseState) -> list[AgentEvent]:
         obj = parse_json_line(line)
         if obj is None:
             return []
-        typ = str(obj.get("type") or obj.get("event") or obj.get("kind") or "")
-        data = obj.get("data") if isinstance(obj.get("data"), dict) else obj
-        state.session_id = _find_session(obj) or state.session_id
-        low = typ.lower()
-        if low == "runerror":
+        typ = obj.get("type")
+        data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+        if isinstance(data.get("sessionId"), str) and data["sessionId"]:
+            state.session_id = data["sessionId"]
+        if typ == "runStarted":
+            state.extra["engine"] = data.get("engine")
+            return []
+        if typ == "sandboxStatus":
+            state.extra["sandbox"] = data.get("status")
+            return []
+        if typ == "sessionUpdate":
+            return self._session_update(data.get("update") or {}, state)
+        if typ == "metadata":
+            state.usage = {"metering": data.get("meteringUsage"), "turn_duration_ms": data.get("turnDurationMs")}
+            return [AgentEvent(event_type="agent.usage", payload={"usage": state.usage})]
+        if typ == "runFinished":
+            state.completed = True
+            state.extra["reported"] = f"runFinished:{data.get('status')}:{data.get('stopReason')}"
+            state.final_text = data.get("finalText") or state.final_text
+            if data.get("status") != "success":
+                state.errors.append(f"kiro run finished with status {data.get('status')} ({data.get('stopReason')})")
+            if data.get("stopReason") == "refusal":
+                state.errors.append("kiro refused the request")
+            return []
+        if typ == "runError":
             message = str(data.get("message") or "kiro run failed")
             state.errors.append(message)
+            state.extra["reported"] = f"runError:{data.get('stage')}"
             state.extra["error_type"] = f"{data.get('errorType', '')} {data.get('retryErrorType', '')}".strip()
-            state.agent_status = "error"
-            return [AgentEvent(event_type="agent.error", payload={"message": message, "stage": data.get("stage"), "error_type": state.extra["error_type"] or None})]
-        if "interrupt" in low:
+            return [AgentEvent(event_type="agent.error", payload={
+                "message": message, "stage": data.get("stage"), "error_type": state.extra["error_type"] or None,
+            })]
+        if typ and "interrupt" in str(typ).lower():
             state.agent_status = "interrupted"
-            return [AgentEvent(event_type="agent.warning", payload={"message": "run interrupted", "raw_type": typ})]
-        if "permission" in low or "approval" in low:
-            return [AgentEvent(event_type="agent.permission_required", payload={"raw_type": typ, "detail": clip(_extract_text(data), 500)})]
-        if "tool" in low:
-            name = data.get("name") or data.get("toolName") or data.get("tool") or data.get("title")
-            if any(k in low for k in ("result", "update", "end", "complete")):
-                return [AgentEvent(event_type="agent.tool_result", payload={"tool": name, "status": data.get("status"), "raw_type": typ})]
-            return [AgentEvent(event_type="agent.tool_call", payload={"tool": name, "raw_type": typ})]
-        if any(k in low for k in ("message", "text", "chunk", "content", "assistant", "response")):
-            text = _extract_text(data)
-            if text:
-                if "chunk" in low or "delta" in low:
-                    state.extra["chunks"].append(text)
-                else:
-                    state.messages.append(text)
-                    return [AgentEvent(event_type="agent.message", payload={"text": text})]
+            state.extra["reported"] = str(typ)
+            return [AgentEvent(event_type="agent.warning", payload={"message": "run interrupted"})]
+        state.unknown_types.add(str(typ))
+        return []
+
+    def _session_update(self, update: dict[str, Any], state: ParseState) -> list[AgentEvent]:
+        kind = update.get("sessionUpdate")
+        if kind == "agent_message_chunk":
+            state.extra["chunks"].append(_text_of(update.get("content")))
             return []
-        if any(k in low for k in ("end", "complete", "result", "done", "finish", "stop")):
-            state.completed = True
-            text = _extract_text(data)
-            if text:
-                state.final_text = text
+        if kind == "tool_call":
+            call_id = update.get("toolCallId")
+            state.extra["tools"][call_id] = update.get("title") or update.get("kind")
+            return [AgentEvent(event_type="agent.tool_call", payload={
+                "tool": update.get("title"), "kind": update.get("kind"),
+                "input": clip(json.dumps(update.get("rawInput"), ensure_ascii=False), 800),
+            })]
+        if kind == "tool_call_update":
+            status = update.get("status")
+            if status not in ("completed", "failed"):
+                return []
+            title = update.get("title") or state.extra["tools"].get(update.get("toolCallId"))
+            raw = update.get("rawOutput") if isinstance(update.get("rawOutput"), dict) else {}
+            output = raw.get("message") or raw.get("output") or _text_of(update.get("content"))
+            events = [AgentEvent(event_type="agent.tool_result", payload={
+                "tool": title, "status": status, "output": clip(output, 2000),
+            })]
+            denial = (update.get("_meta") or {}).get("kiro", {}).get("policyDenial")
+            text = str(output or "")
+            if status == "failed" and (denial or "permission" in text.lower() or "blocked by a permission rule" in text.lower()):
+                detail = {"tool": title, "detail": clip(text, 400)}
+                if isinstance(denial, dict):
+                    detail.update(capability=denial.get("capability"), resource=clip(str(denial.get("resource")), 200))
+                state.extra["denials"].append(detail)
+                events.append(AgentEvent(event_type="agent.permission_required", payload=detail))
+            return events
+        if kind == "session_info_update":
+            meta = (update.get("_meta") or {}).get("kiro") or {}
+            if meta.get("kind") == "turn_completion" and meta.get("status") not in (None, "success"):
+                state.warnings.append(f"kiro turn completed with status {meta.get('status')}")
             return []
-        if "usage" in low or "metadata" in low:
-            state.usage = data if isinstance(data, dict) else None
-            return [AgentEvent(event_type="agent.usage", payload={"usage": state.usage})]
-        state.unknown_types.add(typ or "<no type>")
+        if kind in ("config_option_update", "available_commands_update", "user_message_chunk", "plan",
+                    "agent_thought_chunk", "current_mode_update"):
+            return []
+        state.unknown_types.add(f"sessionUpdate:{kind}")
+        return []
+
+    def parse_stderr_line(self, line: str, state: ParseState) -> list[AgentEvent]:
+        super().parse_stderr_line(line, state)
+        if line.startswith("[denied]"):
+            return [AgentEvent(event_type="agent.permission_required", payload={"detail": clip(line, 400), "outcome": "auto-denied (headless)"})]
         return []
 
     def finalize(self, state: ParseState, exit_code: int | None) -> RunOutcome:
         chunks = "".join(state.extra.get("chunks", []))
         if chunks and not state.final_text:
             state.final_text = chunks
+        reported = state.extra.get("reported")
         if state.agent_status == "interrupted":
             return RunOutcome(agent_status="interrupted", session_id=state.session_id, summary=state.final_text,
-                              failure_kind=FailureKind.INTERRUPTED, error_message="kiro run was interrupted")
+                              failure_kind=FailureKind.INTERRUPTED, error_message="kiro run was interrupted",
+                              agent_reported=reported)
+        if exit_code == 0 and not state.completed and not state.errors:
+            state.errors.append("kiro-cli exited without a runFinished event")
+        denials = state.extra.get("denials") or []
+        if denials:
+            state.warnings.append(f"{len(denials)} tool call(s) were refused by the worker's permission policy")
         outcome = self.outcome_from_state(state, exit_code)
+        outcome.agent_reported = reported
         if outcome.agent_status == "error" and state.extra.get("error_type"):
             kind = classify_error_text(state.extra["error_type"])
             if kind != FailureKind.AGENT_ERROR:
                 outcome.failure_kind = kind
         return outcome
+
+
+def remove_generated_profiles() -> list[str]:
+    """Used by uninstall: delete the agentbridge-* profiles from the global Kiro agents directory."""
+    removed = []
+    agents = kiro_home() / "agents"
+    if agents.is_dir():
+        for path in agents.glob(f"{PROFILE_PREFIX}*.json"):
+            path.unlink()
+            removed.append(str(path))
+    return removed
+
+
+__all__ = ["KiroAdapter", "build_profile", "remove_generated_profiles"]

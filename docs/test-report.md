@@ -1,76 +1,95 @@
 # 测试报告
 
-最近运行：2026-12-02　环境：Windows 10 21H2（19044）、Python 3.12.3、Git 2.54.0、pytest 9.2、MCP Python SDK 2.3.0
-Agent 版本：codex-cli 0.171.0-alpha.13.2、kiro-cli 3.8.1、agy 1.5.22
+最近运行：2026-12-02　环境：Windows 10 21H2（19044）、Python 3.12.3、Node 24.15、Git 2.54.0、pytest 9.2、MCP Python SDK 2.3.0
+Agent 版本：Codex CLI 0.171.0-alpha.13.2、kiro-cli 3.8.1、agy 1.5.22、Kiro IDE 1.6.8
 
-Mock 测试与真实 Agent 测试分开统计。Mock 测试只证明 Bridge 自身逻辑（调度、隔离、进程管理、协议），**不能**作为任何 Agent 可用的证据。
+Mock 测试与真实 Agent 测试分开统计。Mock 测试只证明 AgentBridge 自身的逻辑，**不能**作为任何 Agent 可用的证据。
 
 ## 1. Mock 测试（`uv run pytest`）
 
-结果：**82 passed**（另 6 个 `real_agent` 测试默认不运行），约 32 秒。
+结果：**92 passed**（另有 `real_agent` 测试默认不运行），约 36 秒。
 
-| 文件 | 内容 | 用到的真实组件 |
+| 文件 | 内容 | 真实组件 |
 | --- | --- | --- |
-| `tests/unit/test_config_lifecycle_security.py` | 默认配置、任意 Agent 集合、非法配置拒绝（含 `[bridge].supervisor`）、状态机、脱敏、危险参数、allowed_paths 校验与审计 | — |
-| `tests/unit/test_windows_process.py` | 可执行文件解析（exe 优先于 cmd、忽略 ps1/无扩展名、glob）、cmd 元字符拒绝、`.cmd` 入口无注入、UTF-8 与中文/空格路径、Job Object 终止孙进程、关闭 Job 句柄（模拟 Bridge 崩溃）杀死进程树、子进程命名 Job 检测 | 真实进程、真实 Job Object |
-| `tests/unit/test_storage_worktree.py` | SQLite 往返与 CAS 状态转换、事件分页、实例表；worktree 创建 / 修改 / 未跟踪 / 删除检测 / diff / 脏工作区保护 / 清理；仓库与 ref 校验 | 真实 git、中文与空格路径 |
-| `tests/unit/test_adapters.py` | 各 Adapter 的命令构建与输出解析，以及 Registry 加载外部 Adapter。解析测试使用的**真实输出样本**：Codex 额度耗尽；Kiro 未登录 `runError`；Antigravity 额度耗尽（含 stderr `AGY_ERROR`）、成功回合、被拒命令后静默结束。另有文档样本（Codex 成功事件形态、Antigravity 文档流、Kiro runError 容错）。还覆盖官方安装位置回退、Antigravity 无 Shell 提示词 | 样本文件见 `tests/fixtures/`，文件名中 `real` 表示本机真实输出、`docs` 表示文档样本 |
-| `tests/integration/test_scheduler.py` | 派发、并行、排队、超时、取消、失败分类、CLI 缺失、自派发与递归拦截（含去掉环境变量后仅靠 Job Object 识别）、共享只读模式、参数校验、批量、wait、resume、retry、cleanup、脱敏、大量输出、关闭与重启恢复、排队上限 | 真实 TaskManager、进程、git；Worker 为假 CLI |
-| `tests/integration/test_mcp_stdio.py` | 以子进程启动 MCP Server，用官方 MCP Client 走 STDIO 调用全部 15 个工具；Worker 大量输出不破坏协议；Client 退出后 Worker 与孙进程均被终止、重启后无未知状态 | 真实 MCP STDIO |
+| `tests/unit/test_config_lifecycle_security.py` | 配置、状态机、脱敏、危险参数、allowed_paths | — |
+| `tests/unit/test_windows_process.py` | 可执行文件解析、cmd 注入防护、UTF-8 与中文路径、Job Object 进程树终止、模拟 Bridge 崩溃 | 真实进程、Job Object |
+| `tests/unit/test_storage_worktree.py` | SQLite 状态转换与分页；worktree、diff、清理 | 真实 git |
+| `tests/unit/test_adapters.py` | 三个 Adapter 的命令构建与输出解析。真实样本（文件名含 `real`）：Codex 额度耗尽；Kiro 未登录、成功回合、工具调用、策略拒绝；Antigravity 额度耗尽、成功回合、被拒命令后的虚假成功。另覆盖：Kiro 生成的权限配置、防止仓库覆盖该配置、Antigravity restricted_exec 白名单（允许/拒绝的命令行）与 Windows 10 默认拒绝、Codex 优先使用桌面版 CLI、外部 Adapter 加载 | `tests/fixtures/` |
+| `tests/integration/test_scheduler.py` | 调度、并行、排队、超时、取消、递归防护、resume、retry、cleanup、重启恢复等 | 真实进程与 git；Worker 为假 CLI |
+| `tests/integration/test_mcp_stdio.py` | 通过真实 MCP STDIO 调用全部 15 个工具；Client 退出后进程树被清理 | 真实 MCP STDIO |
+| `tests/integration/test_replay_real_output.py` | **回归测试**：真实 Adapter + 真实调度器，输入是录制的真实 CLI 输出，见下文 | 真实输出样本；CLI 进程为回放器 |
+
+### Antigravity 虚假成功的回归测试与三层结论
+
+`test_replay_real_output.py` 回放 T4 中录制的真实输出（agy 退出码 0，`result.status = SUCCESS`，回复为空，`denied_actions = [Bash]`，无文件修改），断言：
+
+| 层 | 断言 |
+| --- | --- |
+| 进程 | `outcome.process = {exit_code: 0, ok: true}` |
+| Agent 声明 | `outcome.agent.reported = "result:SUCCESS"`，Adapter 的结论为 `conclusion = "error"` |
+| Bridge 检查 | `write_task_without_changes = true`，`permission_denials ≥ 1` |
+| 任务状态 | `failed`，`failure_kind = permission_denied` |
+| 验收 | `acceptance.status = "not_applicable"` |
+
+其他回放：Agent 声明成功但进程退出码非 0 → `failed`；真实成功回合 → `succeeded` 且 `acceptance = pending_supervisor_review`；Kiro 成功回合会生成并使用 `agentbridge-read-only` 配置；Kiro 未登录 → `auth_required`。
 
 ## 2. 真实 Agent 测试
 
-### 2.1 pytest（`uv run pytest -m real_agent`，可重复执行）
+### 2.1 Worker 测试（`tests/e2e/test_real_agents.py`）
 
-| 测试 | Codex | Antigravity | Kiro |
+| 测试 | Codex | Kiro | Antigravity |
 | --- | --- | --- | --- |
-| `test_real_health` | ✅ PASSED | ✅ PASSED | 未运行（`kiro-cli` 未登录，健康检查报告 `auth_required`） |
-| `test_real_read_only_answer`（返回指定 token、提取 session_id、无文件修改） | ✅ PASSED | ✅ PASSED | 未运行 |
-| `test_real_write_then_resume`（worktree 中创建文件 → resume 同会话追加一行） | ✅ PASSED | ✅ PASSED | 未运行 |
-| `test_real_cancel_kills_process_tree`（运行中取消，进程不存在） | ✅ PASSED | ✅ PASSED | 未运行 |
-| `test_real_parallel_write_isolation`（两个 Agent 同时修改，运行时间重叠、worktree 互不可见、Diff 正确、主仓库无修改） | ✅ PASSED（codex + antigravity） | 同左 | 未运行 |
-| `test_real_codex_supervisor`（Codex 作为 Supervisor 通过 MCP 派发，结果从 Bridge 数据库独立核实） | ✅ PASSED（Worker：antigravity） | — | Worker 为 kiro 的组合未运行 |
+| `test_real_health` | ✅ | ✅ | ✅ |
+| `test_real_read_only_answer`（返回指定 token、提取 session_id、无修改） | ✅ | ✅ | ✅ |
+| `test_real_write_then_resume`（worktree 中建文件，resume 同会话追加） | ✅ | ✅ | ✅ |
+| `test_real_cancel_kills_process_tree`（断言 Worker 主进程已终止；子孙进程靠 Job Object 终止，Job Object 本身有真实进程树测试，Codex 在 T3 中逐个核对了 8 个进程） | ✅ | ✅ | ✅ |
+| `test_real_restricted_exec_runs_tests_within_limits` | ✅（`node` 测试通过，写 worktree 以外失败） | ✅（`python -m unittest` 通过，`whoami` 被拒，写 worktree 以外失败） | ✅（仅在显式开启 `allow_unsandboxed_exec` 后；测试通过，`whoami` 被拒，任务判为 `permission_denied`） |
 
-命令：
+注意：`whoami` 被拒只说明命令白名单拦住了误用的命令。白名单中的 `python`、`node` 可以执行任意代码，例如 `python -c "..."`。真正限制 Worker 的是操作系统沙箱：Kiro 和 Codex 有，开启 `allow_unsandboxed_exec` 的 Antigravity 没有。
+| `test_real_parallel_write_isolation` | ✅（codex + antigravity） | ✅（kiro + antigravity） | 同左 |
 
-```powershell
-$env:AGENT_BRIDGE_REAL_AGENTS = "codex"                 # 4 passed
-$env:AGENT_BRIDGE_REAL_AGENTS = "antigravity,codex"     # -k "antigravity or parallel": 5 passed
-$env:AGENT_BRIDGE_REAL_CODEX_SUPERVISOR_WORKERS = "antigravity"   # 1 passed
-$env:AGENT_BRIDGE_REAL_CONFIG = "$env:LOCALAPPDATA\AgentBridge\agents.toml"
-uv run pytest -m real_agent -v
-```
+**最终代码上的回归**：Kiro + Antigravity 的 11 个测试全部通过。同一轮中 Codex 测试因 ChatGPT 账户额度耗尽（至 10:35）而失败，`quota_exceeded` 被正确识别。Codex 在最终代码上的证据来自 restricted_exec 测试、T7、T10–T12 中的 Codex Worker 任务和 Codex Supervisor 运行。Codex 的 read_only / resume / cancel 测试是在之前的代码上通过的；之后 Codex Adapter 只改了输出声明记录与可执行文件选择。
 
-### 2.2 Kiro IDE 作为 Supervisor 的手动联调（通过 MCP 工具调用）
+另一次回归运行中出现了 4 个 Kiro 失败，原因是 Shell 中残留的环境变量 `AGENT_BRIDGE_REAL_SUPERVISOR=kiro`，导致自派发被拒绝（防护按设计工作）。已把独立项目测试的变量改名为 `AGENT_BRIDGE_REAL_PROJECT_SUPERVISOR`，之后重跑全部通过。
 
-详见 [agent-compatibility.md §4](agent-compatibility.md)：
+### 2.2 Supervisor 测试
 
-| # | 场景 | 结果 |
-| --- | --- | --- |
-| T1 | Kiro → Codex 真实代码修改 + Diff 回传 | ✅ |
-| T2 | Kiro → Codex Session Resume | ✅ |
-| T3 | Kiro → Codex 运行中取消（8 个进程全部终止） | ✅ |
-| T4 | Kiro → Antigravity 真实代码修改 | 首次发现 Adapter 缺陷（被拒命令后误报成功），修正后 `retry_task` ✅ |
-| T5 | Kiro 并行调度 Codex + Antigravity | ✅ |
-| T6 | Codex 作为 Supervisor → Antigravity | ✅（同 2.1 最后一项） |
-| T9 | `cleanup_workspace`（干净 worktree 删除；含修改的 worktree 被拒绝） | ✅ |
-
-### 2.3 联调中发现并修复的问题
-
-| 问题 | 发现方式 | 修复与回归测试 |
-| --- | --- | --- |
-| Antigravity 在 headless 中被拒命令后以 `SUCCESS` 结束、无修改，Bridge 误报 `succeeded` | T4 | 解析 `denied_actions`；无输出时判为 `permission_denied`；提示词说明无 Shell。回归：`test_antigravity_real_denied_command_is_not_success`（真实样本）、`test_antigravity_prompt_note_about_shell` |
-| `--disable-slash-commands` 使 agy 的 `--mode` 失效 | agy 真实 stderr 警告 | 去掉该参数 |
-| agy `error_message` 步骤被报告为未知事件 | 真实额度错误输出 | 识别该步骤类型；解析 stderr `AGY_ERROR:`。回归：`test_antigravity_real_quota_sample_is_classified` |
-| CLI 安装后，已启动的 MCP Client 不在 PATH 中找到它 | Kiro IDE 中的健康检查 | 回退到官方安装位置。回归：`test_fallback_executable_used_only_when_not_configured` |
-| Codex 防递归检查在 Bridge 目录而非 Worker 目录运行 `codex mcp list` | 代码审查（项目级配置场景） | 改为在 Worker 目录运行 |
-
-## 3. 尚无测试依据的需求
-
-| 需求 | 原因 / 下一步 |
+| 测试 | 结果 |
 | --- | --- |
-| Kiro 作为 Worker（执行、结构化输出成功路径、resume、取消、权限名称） | 需要用户运行 `kiro-cli login` |
-| Codex 作为 Supervisor 调度 Kiro + Antigravity | 同上；登录后运行 `AGENT_BRIDGE_REAL_CODEX_SUPERVISOR_WORKERS=kiro,antigravity` |
-| Antigravity 作为 Supervisor | 未注册（本轮只授权注册 Kiro 与 Codex） |
-| `restricted_exec` 档位的真实行为（Codex 沙箱命令、Kiro `--sandbox`、agy `--mode auto --sandbox`） | 未测试；Kiro Windows 沙箱需要管理员 `/sandbox setup` |
-| 真实 Agent 的超时 | 通用机制只有 Mock 测试（取消使用同一终止路径，已真实验证） |
+| `test_real_codex_supervisor.py`（本仓库，Codex → Antigravity） | ✅ |
+| 同上（Codex → Kiro + Antigravity 并行，断言运行时间重叠、worktree 隔离） | ✅ |
+| `test_real_independent_project.py`，Supervisor = Antigravity CLI，Workers = Codex + Kiro | ✅ |
+| 同上，Supervisor = Codex，Workers = Kiro + Antigravity | ✅ |
+| 同上，Supervisor = Kiro CLI，Workers = Codex + Antigravity | ✅ |
+| Kiro IDE 作为 Supervisor（本会话中的手动 MCP 调用，T1–T5） | ✅ |
+
+独立项目测试的核实方式：从 Bridge 数据库读取任务；每个 Worker 只修改了自己的两个文件；worktree 中不包含其他 Worker 的文件；运行时间重叠；在每个 worktree 中运行 `node test/run.js` 并通过；项目主工作区干净，HEAD 不变；派发给 Supervisor 自己被拒绝。
+
+### 2.3 通过 MCP 的手动检查（Kiro IDE）
+
+- `get_task_result` 返回 `outcome.process / agent / bridge_checks / acceptance` 四部分。
+- Windows 10 上 `dispatch_task(antigravity, restricted_exec)` 立即返回 `[capability_not_supported]`，并说明原因与显式开启方式。
+- `cleanup_workspace`：干净的 worktree 被删除；有修改的 worktree 不带 `force` 时被拒绝。
+
+### 2.4 联调中发现并修复的问题
+
+| 问题 | 发现方式 | 修复 |
+| --- | --- | --- |
+| Antigravity 虚假成功 | T4 | 三层结论；`denied_actions`；"写任务无修改"警告；回放回归测试 |
+| Kiro `--trust-tools` 只增加信任，用户自己的 `permissions.yaml`（本机允许所有 shell）会被沿用 | 阅读本机配置与官方权限文档 | 改为生成 Kiro 配置，用 deny 规则覆盖用户的 allow；`includeMcpJson: false`。仓库中出现同名配置时拒绝运行 |
+| Kiro 沙箱 `fsMode=block` 下命令找不到 Python/Node | restricted_exec 真实探测 | 自动为工具链目录生成只读规则 |
+| Codex `workspace-write` 可写 `%TEMP%` | restricted_exec 测试最初把"外部路径"放在 TEMP 下 | 文档与 `enforcement` 说明；测试改用用户主目录下的路径 |
+| Antigravity 在 Windows 10 上没有终端沙箱 | agy stderr：需要 Windows 11 24H2 | restricted_exec 默认拒绝，需要显式开启 |
+| 默认 Codex 可能选中 PATH 上的旧版 npm CLI | 第一次健康检查 | 优先使用桌面版 `codex.exe` |
+| 测试打印 Node 的 Unicode 输出时，GBK 控制台出错 | T10 首次运行 | 测试代码修复（产品代码无问题） |
+
+## 3. 尚无测试依据或不支持的项
+
+| 项 | 状态 |
+| --- | --- |
+| 运行中追加指令（`send_message` 对运行中的任务） | 三个 Headless 接口都不支持，返回 `capability_not_supported`（Phase 2：ACP） |
+| Antigravity App / IDE（GUI）作为 Supervisor | 未验证（不使用 GUI 自动化）；CLI 作为 Supervisor 已验证 |
+| Antigravity 的 restricted_exec 操作系统隔离 | 本机不可用（需要 Windows 11 24H2） |
+| Kiro 沙箱内的 `node --test`（会启动子进程） | 120 秒超时；直接运行测试文件可以 |
+| 真实 Agent 的超时 | 只有 Mock 测试；取消与超时共用同一终止路径，取消已真实验证 |
+| 以非管理员账户运行 | 本机会话为管理员；未在普通账户下验证 |

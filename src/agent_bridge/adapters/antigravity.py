@@ -1,9 +1,15 @@
 """Google Antigravity CLI adapter (``agy`` headless, stream-json in and out).
 
-Built from the official headless documentation (https://antigravity.google/docs/cli/headless/):
-``--input-format stream-json --output-format stream-json`` reads one JSON user message per
-line from stdin; closing stdin ends the session after the current turn. Output events are
-``init`` / ``step_update`` / ``result``. NOT yet verified on this machine (agy not installed).
+Verified with agy 1.5.22 on Windows 10 21H2 (see docs/agent-compatibility.md).
+``--input-format stream-json --output-format stream-json`` reads one JSON user message per line
+from stdin; closing stdin ends the session after the current turn. Output events are ``init`` /
+``step_update`` / ``result`` (with ``denied_actions`` when headless mode refused something).
+
+Permissions: headless mode cannot answer approval prompts, so anything that would ask is
+refused, and agy 1.5.22 then ends the turn, often without any output. restricted_exec passes a
+per-session ``--settings`` allow-list of build/test command lines (never saved to settings.json).
+On Windows 10 the agy terminal sandbox is unavailable (it needs Windows 11 24H2), so those
+allowed commands run without OS isolation; ``--sandbox`` is still passed so newer systems use it.
 """
 
 from __future__ import annotations
@@ -12,6 +18,7 @@ import json
 import re
 from typing import Any
 
+from ..errors import BridgeError
 from ..models import AgentCapabilities, AgentEvent, FailureKind, RunOutcome
 from .base import (
     BaseAgentAdapter,
@@ -26,6 +33,20 @@ from .base import (
 from ..processes.windows import ResolvedExecutable
 
 _PERMISSION_NOTICE = re.compile(r"permission|approval|not allowed|denied|soft-den", re.IGNORECASE)
+
+# Arguments may not contain shell chaining/redirection characters, so an allowed prefix cannot
+# smuggle a second command ("python x; whoami"). agy matches regex rules against the whole line
+# for Windows shells.
+_ARGS = r"( [^;&|<>`$\r\n]*)?"
+#: Full-command-line regexes allowed in restricted_exec. Override with options.exec_allow.
+DEFAULT_EXEC_ALLOW = [
+    "python" + _ARGS, "python3" + _ARGS, "py" + _ARGS, "pytest" + _ARGS, "uv run" + _ARGS,
+    "node" + _ARGS, "npm (test|run (test|build))" + _ARGS, "npx (vitest|jest)" + _ARGS,
+    "dotnet (build|test)" + _ARGS, "cargo (build|test)" + _ARGS, "go (build|test)" + _ARGS,
+    "mvn (test|package)" + _ARGS, "gradle (test|build)" + _ARGS,
+    "git (status|diff|log|show)" + _ARGS,
+]
+
 _NO_SHELL_NOTE = {
     "read_only": (
         "Environment note: shell/terminal commands are NOT available in this run (headless mode denies them "
@@ -35,6 +56,12 @@ _NO_SHELL_NOTE = {
         "Environment note: shell/terminal commands are NOT available in this run (headless mode denies them "
         "and the run stops). Use file tools instead: list_dir, find_by_name, grep_search, view_file to read; "
         "write_to_file, replace_file_content to edit. Do not try to run tests; the supervisor runs them."
+    ),
+    "restricted_exec": (
+        "Environment note: only build/test commands are allowed in this run, for example "
+        "`python -m unittest ...`, `python -m pytest ...`, `npm test`, `dotnet test`, `cargo test`, `go test ./...`, "
+        "and `git status` / `git diff` / `git log`. Run one command per tool call and do not chain commands with "
+        "; & | or use redirection. Any other command is denied and ends the run. Use file tools to list, read and edit files."
     ),
 }
 
@@ -46,20 +73,20 @@ class AntigravityAdapter(BaseAgentAdapter):
     default_permission_args = {
         "read_only": ["--mode", "plan"],
         "workspace_write": ["--mode", "accept-edits"],
-        "restricted_exec": ["--mode", "auto", "--sandbox"],
+        # restricted_exec is generated in permission_args() (needs the command allow-list)
     }
     enforcement = {
         "read_only": {
-            "cli": "--mode plan; actions needing approval are soft-denied in headless mode",
+            "cli": "--mode plan; commands and anything needing approval are refused in headless mode",
             "os": "none",
         },
         "workspace_write": {
-            "cli": "--mode accept-edits: workspace file edits auto-approved, commands and outside-workspace writes soft-denied",
+            "cli": "--mode accept-edits: workspace file edits auto-approved; commands and outside-workspace writes refused",
             "os": "none",
         },
         "restricted_exec": {
-            "cli": "--mode auto: sandboxed or safe commands run automatically, risky ones soft-denied",
-            "os": "Antigravity terminal sandbox (--sandbox; no effect if unavailable on this machine)",
+            "cli": "--mode accept-edits plus a per-session allow-list of build/test command lines (--settings); other commands refused",
+            "os": "--sandbox requested; agy's terminal sandbox needs Windows 11 24H2, so on Windows 10 allowed commands run WITHOUT OS isolation",
         },
     }
 
@@ -70,13 +97,53 @@ class AntigravityAdapter(BaseAgentAdapter):
             session_resume=True,
             cancel=True,
             send_message=False,
-            verified_on_this_machine=False,
+            verified_on_this_machine=True,
             notes=[
                 "headless via `agy --input-format stream-json --output-format stream-json`",
-                "resume via `--conversation <conversation_id>` (documented, unverified)",
+                "resume via `--conversation <conversation_id>`",
+                "commands are refused in read_only/workspace_write; restricted_exec allows build/test command lines only",
                 "multi-turn stdin streaming could support send_message; planned for Phase 2",
             ],
         )
+
+    def _exec_allow(self) -> list[str]:
+        patterns = self.config.options.get("exec_allow", DEFAULT_EXEC_ALLOW)
+        if not isinstance(patterns, list) or not patterns:
+            raise BridgeError("config_error", "options.exec_allow must be a non-empty list of command-line regexes")
+        for pattern in patterns:
+            if not isinstance(pattern, str) or pattern.strip() in ("", "*", ".*", ".+"):
+                raise BridgeError("config_error", f"options.exec_allow entry {pattern!r} would allow every command")
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise BridgeError("config_error", f"invalid regex in options.exec_allow: {pattern!r}: {exc}") from exc
+        return patterns
+
+    @staticmethod
+    def os_sandbox_supported() -> bool:
+        """agy 1.5.22: "sandboxing on Windows requires Windows 11 24H2 or later" (build 26100)."""
+        import sys
+
+        if sys.platform != "win32":
+            return True
+        return sys.getwindowsversion().build >= 26100
+
+    def permission_args(self, profile: str) -> list[str]:
+        if profile == "restricted_exec" and profile not in self.config.permission_args:
+            if not self.os_sandbox_supported() and not self.config.options.get("allow_unsandboxed_exec", False):
+                raise BridgeError(
+                    "capability_not_supported",
+                    "restricted_exec for Antigravity needs agy's terminal sandbox, which requires Windows 11 24H2+. "
+                    "On this system allowed commands (python, node, ...) would run without OS isolation, and they can "
+                    "execute arbitrary code. Use another worker for build/test tasks, or opt in explicitly with "
+                    "[agents.<id>.options] allow_unsandboxed_exec = true.",
+                )
+            allow = []
+            for pattern in self._exec_allow():
+                allow += [f"command(regex:{pattern})", f"unsandboxed(regex:{pattern})"]
+            settings = {"permissions": {"allow": allow}}
+            return ["--mode", "accept-edits", "--sandbox", "--settings", json.dumps(settings, separators=(",", ":"))]
+        return super().permission_args(profile)
 
     async def build_command(self, request: RunRequest, exe: ResolvedExecutable) -> CommandSpec:
         # No --disable-slash-commands: agy 1.5.22 warns that it makes --mode ineffective. Prompts
@@ -91,9 +158,8 @@ class AntigravityAdapter(BaseAgentAdapter):
             args += ["--conversation", validate_session_id(request.resume_session_id)]
         args += list(self.config.extra_args)
         content = request.prompt
-        # The default argument mapping of these profiles leaves shell commands unapproved, and agy 1.5.22
-        # ends the turn silently after a denied command. Tell the worker up front (skipped when the
-        # user maps the profile to custom args, e.g. --settings with command(...) allow rules).
+        # agy 1.5.22 ends the turn silently after a refused command, so tell the worker up front what it
+        # may run (skipped when the user maps the profile to custom args or disables the note).
         note = _NO_SHELL_NOTE.get(request.permission_profile)
         if note and request.permission_profile not in self.config.permission_args and self.config.options.get("shell_note", True):
             content = f"{content}\n\n{note}"
@@ -190,6 +256,12 @@ class AntigravityAdapter(BaseAgentAdapter):
         return []
 
     def finalize(self, state: ParseState, exit_code: int | None) -> RunOutcome:
+        outcome = self._conclude(state, exit_code)
+        status = state.extra.get("result_status")
+        outcome.agent_reported = f"result:{status}" if status else None
+        return outcome
+
+    def _conclude(self, state: ParseState, exit_code: int | None) -> RunOutcome:
         status = state.extra.get("result_status")
         if status == "CANCELED":
             return RunOutcome(agent_status="cancelled", session_id=state.session_id, summary=state.final_text,

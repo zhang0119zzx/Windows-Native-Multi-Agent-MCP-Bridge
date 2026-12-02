@@ -32,14 +32,32 @@
 | --- | --- |
 | `enabled` | false 时不可派发 |
 | `adapter` | `codex` / `kiro` / `antigravity` 或 `package.module:ClassName`；缺省等于 `<id>` |
-| `executable` | PATH 上的名称、绝对路径或 glob（取最新修改的匹配项），支持 `%VAR%` |
+| `executable` | PATH 上的名称、绝对路径或 glob（取最新修改的匹配项），支持 `%VAR%`。使用默认名称时，按"优先位置 → PATH → 官方安装位置"的顺序查找（见下表） |
 | `max_concurrent_tasks` | 该 Agent 的并发上限（默认 1） |
 | `model` | 传给 CLI 的模型名（任务参数 `model` 可覆盖） |
 | `extra_args` | 追加到每次运行的参数（全权限参数会被拒绝） |
-| `permission_args.<profile>` | 覆盖某个权限档位使用的 CLI 参数；`custom` 档位只能由这里定义 |
-| `options` | Adapter 专用：codex `disable_bridge_mcp`（默认 true）；kiro `agent` |
+| `permission_args.<profile>` | 覆盖某个权限档位使用的 CLI 参数；`custom` 档位只能由这里定义。覆盖后，该档位不再使用下表中的自动生成规则 |
+| `options` | Adapter 专用选项，见下表 |
 
 Agent ID 规则：1–32 个字符，`a-z 0-9 - _`。
+
+### 内置 Adapter 的默认查找顺序与 `options`
+
+| Adapter | 默认可执行文件查找 | `options` |
+| --- | --- | --- |
+| codex | ① `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`（桌面版，取最新）② PATH 上的 `codex` | `disable_bridge_mcp`（默认 true）：Worker 运行时禁用其 Codex 配置中的 AgentBridge |
+| kiro | ① PATH 上的 `kiro-cli` ② `%LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe` | `exec_commands`：restricted_exec 允许的命令模式（Kiro 语法，`*` 匹配任意字符；不允许单独的 `*`）。`exec_read_paths`：沙箱中命令可**读取**的目录，默认是 PATH 上 python/node/git/dotnet/cargo/go/java/uv 等的安装目录。`exec_os_sandbox`（默认 true）：restricted_exec 传 `--sandbox` |
+| antigravity | ① PATH 上的 `agy` ② `%LOCALAPPDATA%\agy\bin\agy.exe` | `exec_allow`：restricted_exec 允许的整行命令正则（默认为构建/测试命令，参数中不得含 `; & \| < > `` ` `` $`）。`allow_unsandboxed_exec`（默认 false）：系统没有 agy 终端沙箱（Windows 11 24H2 以下）时，是否仍允许 restricted_exec。`shell_note`（默认 true）：在提示词中告诉 Worker 当前档位能否运行命令 |
+
+### 权限档位如何落到各 CLI
+
+| 档位 | codex | kiro | antigravity |
+| --- | --- | --- | --- |
+| read_only | `-c sandbox_mode=read-only -c approval_policy=never` | `--agent agentbridge-read-only --trust-tools=` | `--mode plan` |
+| workspace_write | `-c sandbox_mode=workspace-write -c approval_policy=never` | `--agent agentbridge-workspace-write --trust-tools=` | `--mode accept-edits` |
+| restricted_exec | 同 workspace_write | `--agent agentbridge-restricted-exec --trust-tools= --sandbox` | `--mode accept-edits --sandbox --settings <命令白名单>`（需要终端沙箱或 `allow_unsandboxed_exec`） |
+
+Kiro 的 `agentbridge-*` 配置由 AgentBridge 在首次使用时写入 `~/.kiro/agents/`（设置了 `KIRO_HOME` 时写入 `$KIRO_HOME/agents/`），内容变化时才重写。卸载时由 `scripts\uninstall.ps1` 删除。这些配置用 deny 规则覆盖你自己 `permissions.yaml` 中的 allow 规则，并设置 `includeMcpJson: false`。如果仓库中出现同名的 `.kiro/agents/agentbridge-*.json`，任务会被拒绝（`[unsafe_workspace]`），因为工作区配置会覆盖全局配置。Kiro IDE 的自定义 Agent 列表中也会显示这些配置。
 
 ## `[workspace]`
 

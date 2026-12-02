@@ -73,7 +73,10 @@ class BaseAgentAdapter(ABC):
 
 - 取消 / 超时：Scheduler 取消承载 `run()` 的 asyncio Task；`run()` 的 `finally` 终止 Job（整个进程树）。Scheduler 根据取消原因写入 `cancelled` 或 `timed_out`。
 - `CommandSpec`：`argv: list[str]`、`stdin: bytes | None`、`cwd`、`env_overrides`。
-- `RunOutcome`：`agent_status`（success / error / cancelled / interrupted / unknown）、`session_id`、`summary`、`error_message`、`failure_kind`、`usage`。
+- `RunOutcome`：`agent_status`（Adapter 的结论：success / error / cancelled / interrupted / unknown）、`agent_reported`（CLI 原样声明，例如 `turn.completed`、`result:SUCCESS`、`runFinished:success:end_turn`）、`session_id`、`summary`、`error_message`、`failure_kind`、`usage`。
+- 结论分层（联调中发现 Antigravity 会声明 `SUCCESS` 但实际未完成，因此加入）：`get_task_result.outcome` = `process`（退出码）/ `agent`（声明与结论）/ `bridge_checks`（git 计算的修改、越界、被拒操作、写任务无修改）/ `acceptance`（始终由 Supervisor 判断）。任务 `succeeded` 要求进程退出码为 0 且 Adapter 结论为 success。
+
+> 修订（联调后）：§4 中 Kiro 与 Antigravity 的权限映射已按真实行为调整，见 `docs/configuration.md`「权限档位如何落到各 CLI」与 `docs/agent-compatibility.md` §4。要点：Kiro 使用 AgentBridge 生成的 agent 配置（deny 规则覆盖用户的 allow 规则，`includeMcpJson: false`）；restricted_exec 使用 `--sandbox` 和命令白名单。Antigravity 的 restricted_exec 使用每次运行的 `--settings` 命令白名单，在没有终端沙箱的系统上默认拒绝。
 
 ### 注册
 

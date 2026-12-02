@@ -12,7 +12,7 @@ from typing import Any
 from ..models import TaskRecord, TaskStatus, iso, utcnow
 from ..scheduler.lifecycle import ACTIVE_STATES, predecessors
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     kind TEXT NOT NULL DEFAULT 'new',
     attempt INTEGER NOT NULL DEFAULT 1,
     exit_code INTEGER,
+    agent_status TEXT,
+    agent_reported TEXT,
     summary TEXT,
     error TEXT,
     failure_kind TEXT,
@@ -92,7 +94,15 @@ class Storage:
         self._conn.execute("PRAGMA synchronous=NORMAL")
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            self._migrate()
             self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    def _migrate(self) -> None:
+        """Add columns introduced after a database was created (v1 -> v2)."""
+        existing = {row["name"] for row in self._conn.execute("PRAGMA table_info(tasks)")}
+        for column in ("agent_status", "agent_reported"):
+            if column not in existing:
+                self._conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
 
     def close(self) -> None:
         with self._lock:

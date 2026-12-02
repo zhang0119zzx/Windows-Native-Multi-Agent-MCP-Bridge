@@ -198,8 +198,36 @@ async def test_antigravity_prompt_note_about_shell() -> None:
     msg = json.loads((await custom.build_command(req, EXE)).stdin.decode())
     assert msg["message"]["content"] == "# task"
     req.permission_profile = "restricted_exec"
-    msg = json.loads((await _adapter(AntigravityAdapter).build_command(req, EXE)).stdin.decode())
-    assert msg["message"]["content"] == "# task"
+    opted_in = _adapter(AntigravityAdapter, options={"allow_unsandboxed_exec": True})
+    msg = json.loads((await opted_in.build_command(req, EXE)).stdin.decode())
+    assert "only build/test commands are allowed" in msg["message"]["content"]
+
+
+async def test_antigravity_restricted_exec_allow_list(monkeypatch) -> None:
+    import re as _re
+
+    monkeypatch.setattr(AntigravityAdapter, "os_sandbox_supported", staticmethod(lambda: False))
+    with pytest.raises(BridgeError) as exc:
+        _adapter(AntigravityAdapter).permission_args("restricted_exec")
+    assert exc.value.code == "capability_not_supported" and "allow_unsandboxed_exec" in exc.value.message
+    a = _adapter(AntigravityAdapter, options={"allow_unsandboxed_exec": True})
+    req = RunRequest(task_id="t", agent_id="x", prompt="# t", cwd=Path("D:/w"), permission_profile="restricted_exec")
+    args = (await a.build_command(req, EXE)).args
+    assert args[args.index("--mode") + 1] == "accept-edits" and "--sandbox" in args
+    assert "--dangerously-skip-permissions" not in args
+    allow = json.loads(args[args.index("--settings") + 1])["permissions"]["allow"]
+    regexes = [r[len("command(regex:"):-1] for r in allow if r.startswith("command(regex:")]
+    assert len(regexes) * 2 == len(allow)  # every pattern also as unsandboxed(...)
+
+    def allowed(line: str) -> bool:
+        return any(_re.fullmatch(rx, line) for rx in regexes)
+
+    for ok in ["python -B -m unittest discover -s tests -t .", "python -m pytest -q", "git status --short", "npm test", "dotnet test"]:
+        assert allowed(ok), ok
+    for bad in ["whoami", "python x.py; whoami", "python a.py | out-file x", "git push", "npm publish", "rm -rf /", "git status && curl x"]:
+        assert not allowed(bad), bad
+    with pytest.raises(BridgeError):
+        _adapter(AntigravityAdapter, options={"exec_allow": [".*"], "allow_unsandboxed_exec": True}).permission_args("restricted_exec")
 
 
 def test_kiro_real_not_logged_in_sample() -> None:
@@ -209,6 +237,95 @@ def test_kiro_real_not_logged_in_sample() -> None:
     outcome = a.finalize(state, 1)
     assert outcome.agent_status == "error" and outcome.failure_kind == FailureKind.AUTH_REQUIRED
     assert events[0].payload["stage"] == "auth"
+    assert outcome.agent_reported == "runError:auth"
+
+
+def test_kiro_real_success_sample() -> None:
+    """REAL output from kiro-cli 3.8.1: one-word answer, no tools."""
+    a = _adapter(KiroAdapter)
+    state, events = _feed(a, (FIX / "kiro_real_success.jsonl").read_text(encoding="utf-8").splitlines())
+    outcome = a.finalize(state, 0)
+    assert outcome.agent_status == "success" and outcome.summary == "AGENTBRIDGE_OK"
+    assert outcome.session_id == "sess_095daab2-16ef-4be0-b372-ea3cca3496a1"
+    assert outcome.agent_reported == "runFinished:success:end_turn"
+    assert not state.unknown_types, state.unknown_types
+    assert any(e.event_type == "agent.usage" for e in events)
+
+
+def test_kiro_real_tool_calls_sample() -> None:
+    """REAL output from kiro-cli 3.8.1: read_file then fs_write."""
+    a = _adapter(KiroAdapter)
+    state, events = _feed(a, (FIX / "kiro_real_tools.jsonl").read_text(encoding="utf-8").splitlines())
+    calls = [e.payload["tool"] for e in events if e.event_type == "agent.tool_call"]
+    results = [(e.payload["tool"], e.payload["status"]) for e in events if e.event_type == "agent.tool_result"]
+    assert calls == ["Read File", "Write File"]
+    assert results == [("Read File", "completed"), ("Write File", "completed")]
+    assert "hello from file" in a.finalize(state, 0).summary
+
+
+def test_kiro_real_policy_denial_sample() -> None:
+    """REAL output from kiro-cli 3.8.1 with an AgentBridge-style profile: whoami denied by the profile,
+    an outside-workspace write refused in headless mode."""
+    a = _adapter(KiroAdapter)
+    state, events = _feed(a, (FIX / "kiro_real_policy_denial.jsonl").read_text(encoding="utf-8").splitlines())
+    for line in (FIX / "kiro_real_policy_denial.stderr.txt").read_text(encoding="utf-8").splitlines():
+        events += a.parse_stderr_line(line, state)
+    denials = [e.payload for e in events if e.event_type == "agent.permission_required"]
+    assert any(d.get("capability") == "shell" and d.get("resource") == "whoami" for d in denials)
+    assert any("outcome" in d for d in denials)  # the stderr [denied] line
+    outcome = a.finalize(state, 0)
+    assert outcome.agent_status == "success"  # the agent finished its turn and reported the refusals
+    assert any("refused by the worker's permission policy" in w for w in outcome.warnings)
+
+
+def test_kiro_generated_profiles(tmp_path: Path, monkeypatch) -> None:
+    from agent_bridge.adapters.kiro import build_profile, remove_generated_profiles
+
+    ro = build_profile("read_only", [], [])
+    assert ro["tools"] == ["read"] and ro["includeMcpJson"] is False
+    effects = {(r["capability"], r["effect"]) for r in ro["permissions"]["rules"]}
+    assert {("fs_write", "deny"), ("shell", "deny"), ("mcp", "deny"), ("subagent", "deny")} <= effects
+    ww = build_profile("workspace_write", [], [])
+    assert {"capability": "fs_write", "match": ["./**"], "effect": "allow"} in ww["permissions"]["rules"]
+    rx = build_profile("restricted_exec", ["python *"], ["C:/Tools/Python/**"])
+    deny = next(r for r in rx["permissions"]["rules"] if r["capability"] == "shell" and r["effect"] == "deny")
+    assert deny == {"capability": "shell", "match": ["*"], "exclude": ["python *"], "effect": "deny"}
+
+    monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kh"))
+    a = _adapter(KiroAdapter, options={"exec_read_paths": ["C:\\Tools\\Python"]})
+    path = a.ensure_profile("restricted_exec")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["name"] == "agentbridge-restricted-exec" and path.parent == tmp_path / "kh" / "agents"
+    assert {"capability": "fs_read", "match": ["C:/Tools/Python/**"], "effect": "allow"} in data["permissions"]["rules"]
+    mtime = path.stat().st_mtime_ns
+    a.ensure_profile("restricted_exec")
+    assert path.stat().st_mtime_ns == mtime  # unchanged content is not rewritten
+    with pytest.raises(BridgeError):
+        _adapter(KiroAdapter, options={"exec_commands": ["*"]}).ensure_profile("restricted_exec")
+    assert remove_generated_profiles() == [str(path)]
+
+
+async def test_kiro_command_building(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kh"))
+    a = _adapter(KiroAdapter)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    req = RunRequest(task_id="t", agent_id="x", prompt="p", cwd=ws, permission_profile="restricted_exec", resume_session_id="sess_1")
+    spec = await a.build_command(req, EXE)
+    assert spec.args[:5] == ["chat", "--v3", "--no-interactive", "--output-format", "stream-json"]
+    assert spec.args[spec.args.index("--agent") + 1] == "agentbridge-restricted-exec"
+    assert "--trust-tools=" in spec.args and "--sandbox" in spec.args
+    assert "--trust-all-tools" not in spec.args
+    assert spec.args[spec.args.index("--resume-id") + 1] == "sess_1"
+    assert (tmp_path / "kh" / "agents" / "agentbridge-restricted-exec.json").is_file()
+    req.permission_profile = "workspace_write"
+    assert "--sandbox" not in (await a.build_command(req, EXE)).args
+    # a repository must not be able to replace AgentBridge's profile
+    (ws / ".kiro" / "agents").mkdir(parents=True)
+    (ws / ".kiro" / "agents" / "agentbridge-workspace-write.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(BridgeError) as exc:
+        await a.build_command(req, EXE)
+    assert exc.value.code == "unsafe_workspace"
 
 
 def test_fallback_executable_used_only_when_not_configured(tmp_path: Path, monkeypatch) -> None:
@@ -229,35 +346,18 @@ def test_antigravity_stderr_permission_notice() -> None:
     assert events and events[0].event_type == "agent.permission_required"
 
 
-def test_kiro_run_error_and_tolerant_parsing() -> None:
-    a = _adapter(KiroAdapter)
-    lines = [
-        json.dumps({"type": "sessionStarted", "data": {"sessionId": "sess-123"}}),
-        json.dumps({"type": "AgentMessageChunk", "data": {"content": [{"type": "text", "text": "Hel"}]}}),
-        json.dumps({"type": "AgentMessageChunk", "data": {"content": [{"type": "text", "text": "lo"}]}}),
-        json.dumps({"type": "ToolCall", "data": {"name": "read_file"}}),
-        json.dumps({"type": "somethingNew", "data": {}}),
-        json.dumps({"type": "runError", "data": {"sessionId": "sess-123", "stage": "prompt", "message": "Rate exceeded", "errorType": "ThrottlingException", "retryErrorType": "THROTTLING"}}),
-    ]
-    state, events = _feed(a, lines)
-    assert state.session_id == "sess-123"
-    assert [e.event_type for e in events] == ["agent.tool_call", "agent.error"]
-    outcome = a.finalize(state, 1)
-    assert outcome.agent_status == "error" and outcome.failure_kind == FailureKind.QUOTA_EXCEEDED
-    assert outcome.summary == "Hello"
-    assert "somethingNew" in state.unknown_types
-
-
-async def test_kiro_command_building() -> None:
-    a = _adapter(KiroAdapter, options={"agent": "worker"})
-    req = RunRequest(task_id="t", agent_id="x", prompt="p", cwd=Path("D:/w"), permission_profile="restricted_exec", resume_session_id="sess-1")
-    spec = await a.build_command(req, EXE)
-    assert spec.args[:5] == ["chat", "--v3", "--no-interactive", "--output-format", "stream-json"]
-    assert "--trust-tools=read,grep,glob,write,shell" in spec.args and "--sandbox" in spec.args
-    assert "--trust-all-tools" not in spec.args
-    assert spec.args[spec.args.index("--resume-id") + 1] == "sess-1"
-    assert spec.args[spec.args.index("--agent") + 1] == "worker"
-
+def test_codex_prefers_desktop_bundled_cli(tmp_path: Path, monkeypatch) -> None:
+    bundled = tmp_path / "OpenAI" / "Codex" / "bin" / "abc123" / "codex.exe"
+    bundled.parent.mkdir(parents=True)
+    bundled.write_bytes(b"MZ")
+    npm_dir = tmp_path / "npm"
+    npm_dir.mkdir()
+    (npm_dir / "codex.cmd").write_text("@echo off", encoding="utf-8")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("PATH", str(npm_dir))
+    assert _adapter(CodexAdapter).resolve().path == str(bundled.resolve())
+    assert _adapter(CodexAdapter, executable="codex").resolve().path == str(bundled.resolve())
+    assert _adapter(CodexAdapter, executable=str(npm_dir / "codex.cmd")).resolve().entry_type == "cmd"
 
 def test_permission_overrides_and_custom_profile() -> None:
     a = _adapter(KiroAdapter, permission_args={"read_only": ["--trust-tools=read_file"], "custom": ["--trust-tools=read_file,grep_search"]})

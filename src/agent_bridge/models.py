@@ -96,6 +96,8 @@ class RunOutcome(BaseModel):
     """What an adapter concluded about one worker run (before bridge-side verification)."""
 
     agent_status: Literal["success", "error", "cancelled", "interrupted", "unknown"]
+    #: what the CLI itself declared, verbatim (e.g. "turn.completed", "SUCCESS", "runFinished:success:end_turn")
+    agent_reported: str | None = None
     session_id: str | None = None
     summary: str | None = None
     error_message: str | None = None
@@ -132,6 +134,8 @@ class TaskRecord(BaseModel):
     kind: Literal["new", "resume", "retry"] = "new"
     attempt: int = 1
     exit_code: int | None = None
+    agent_status: str | None = None
+    agent_reported: str | None = None
     summary: str | None = None
     error: str | None = None
     failure_kind: str | None = None

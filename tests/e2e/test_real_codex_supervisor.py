@@ -101,6 +101,14 @@ def test_codex_supervisor_dispatches_to_workers(tmp_path: Path, git_repo: Path) 
             assert (Path(r.workspace) / f"from_{w}.txt").read_text(encoding="utf-8").strip() == w
             workspaces.add(r.workspace)
         assert len(workspaces) == len(WORKERS)
+        for w in WORKERS:  # each worktree contains only its own worker's file
+            others = [o for o in WORKERS if o != w]
+            assert not any((Path(by_agent[w].workspace) / f"from_{o}.txt").exists() for o in others)
+        if len(WORKERS) > 1:
+            records = [by_agent[w] for w in WORKERS]
+            latest_start = max(r.started_at for r in records)
+            earliest_end = min(r.finished_at for r in records)
+            assert latest_start <= earliest_end, "worker runs did not overlap (not parallel)"
         assert subprocess.run(["git", "status", "--porcelain"], cwd=git_repo, capture_output=True, text=True).stdout == ""
     finally:
         storage.close()

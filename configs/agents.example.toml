@@ -24,8 +24,8 @@ summary_max_chars = 4000
 [agents.codex]
 enabled = true
 adapter = "codex"
-# The Codex desktop app ships a current CLI; the npm "codex" on PATH may be older than
-# ~/.codex/config.toml. The glob survives desktop-app updates.
+# "codex" (default) = the Codex desktop app's bundled codex.exe first, then PATH. A codex.cmd installed
+# with npm may be older than ~/.codex/config.toml; set an absolute path here to pin a specific CLI.
 executable = "%LOCALAPPDATA%\\OpenAI\\Codex\\bin\\*\\codex.exe"
 max_concurrent_tasks = 1
 # model = "gpt-6.2-sol"
@@ -37,9 +37,12 @@ adapter = "kiro"
 # Not on PATH -> falls back to the official install location %LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe
 executable = "kiro-cli"
 max_concurrent_tasks = 1
-# options = { agent = "my-worker-agent" }   # passed as --agent
-# If your kiro-cli predates 3.3.0, use V3 tool IDs:
-# permission_args = { read_only = ["--trust-tools=read_file,grep_search,file_search"] }
+# Permission profiles are generated Kiro agent profiles (~/.kiro/agents/agentbridge-*.json).
+# restricted_exec only: shell command patterns allowed (Kiro syntax, * = any characters); all others denied.
+# options = { exec_commands = ["python *", "npm test*", "git status*"] }
+# Folders sandboxed commands may READ (default: install folders of python/node/git/dotnet/... found on PATH).
+# options = { exec_read_paths = ["C:/Program Files/nodejs"] }
+# options = { exec_os_sandbox = true }       # pass --sandbox in restricted_exec (default true; keep it)
 
 [agents.antigravity]
 enabled = true
@@ -47,7 +50,11 @@ adapter = "antigravity"
 # Not on PATH -> falls back to the official install location %LOCALAPPDATA%\agy\bin\agy.exe
 executable = "agy"
 max_concurrent_tasks = 1
-
+# restricted_exec needs agy's terminal sandbox (Windows 11 24H2+). On older Windows it is refused unless you
+# accept that allow-listed commands run WITHOUT OS isolation:
+# options = { allow_unsandboxed_exec = false }
+# Full-command-line regexes allowed in restricted_exec (default: build/test commands, no chaining characters):
+# options = { exec_allow = ["npm (test|run build)( [^;&|<>`$]*)?"] }
 # Example of an extra agent served by your own adapter class:
 # [agents.my-agent]
 # adapter = "my_adapters.foo:FooAdapter"
