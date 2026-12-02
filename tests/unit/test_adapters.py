@@ -194,7 +194,9 @@ async def test_antigravity_prompt_note_about_shell() -> None:
     req = RunRequest(task_id="t", agent_id="x", prompt="# task", cwd=Path("D:/w"), permission_profile="workspace_write")
     msg = json.loads((await _adapter(AntigravityAdapter).build_command(req, EXE)).stdin.decode())
     assert "write_to_file" in msg["message"]["content"]
-    custom = _adapter(AntigravityAdapter, permission_args={"workspace_write": ["--mode", "accept-edits", "--settings", "x.json"]})
+    # (a --settings FILE that cannot be read would be refused by the exec gate; inline settings are inspected)
+    custom = _adapter(AntigravityAdapter, permission_args={"workspace_write": [
+        "--mode", "accept-edits", "--settings", '{"permissions":{"allow":["read_file(*)"]}}']})
     msg = json.loads((await custom.build_command(req, EXE)).stdin.decode())
     assert msg["message"]["content"] == "# task"
     req.permission_profile = "restricted_exec"

@@ -4,6 +4,57 @@
 
 所有命令都在 PowerShell 中运行。示例中的 `D:\Windows-Native-Multi-Agent-MCP-Bridge` 是 AgentBridge 的安装目录，`D:\Projects\demo` 是你要开发的项目，请替换成自己的路径。
 
+## 0. 用 Manager 上手（推荐）
+
+第一次使用先完成第 1、2 节（安装 AgentBridge，安装并登录 Agent CLI），然后：
+
+**① 打开 Manager**
+双击桌面上的 **AgentBridge Manager**（没有时运行 `.\scripts\create-manager-shortcut.ps1` 创建）。浏览器打开 `http://127.0.0.1:8765`，右上角显示正在编辑的配置文件。控制台窗口保持打开；关闭它就停止 Manager，不影响 Agent。
+
+**② 检查 Agent**
+「Agents」页点「全部健康检查」。要用的 Agent 应显示 CLI「可用」；登录显示「已登录」或「未知」（Antigravity 没有免额度的登录检测）。不用的 Agent 点开关禁用。
+
+**③ 添加项目**
+「项目」页 → 添加项目 → 填 Git 仓库根目录，例如 `D:\Projects\demo`。
+
+**④ 选择主从 Agent 与默认权限**
+在项目页选择：
+
+- **Supervisor**：你平时对话的那个 Agent（Codex / Kiro / Antigravity）。
+- **Worker**：允许它派活的 Agent，可多选，不能包含 Supervisor。
+- **默认权限**：Worker 改代码一般选 `workspace_write`；只做分析选 `read_only`；需要 Worker 自己跑测试选 `restricted_exec`。
+
+点「保存配置」。
+
+**⑤ 配置权限（可选）**
+「权限」页可以改全局默认权限，并查看每个 Agent 在三个档位下的实际约束。Antigravity 在 Windows 10 上没有命令沙箱，`restricted_exec` 默认被拒绝。只有在可信项目中、并且你接受"白名单命令在无隔离环境运行"时，才勾选确认后开启。
+
+**⑥ 注册 MCP**
+项目页点「注册 MCP」。然后按提示让 Supervisor 重新加载：
+
+| Supervisor | 操作 |
+| --- | --- |
+| Kiro IDE | 打开该项目，自动连接 |
+| Codex | 在 Codex 中信任该项目一次，然后新开会话 |
+| Antigravity | agy 直接可用；App / IDE 若没有出现 agent-bridge，在项目页使用「用户级注册」（需勾选确认），再按 [manager.md §2](manager.md#在-antigravity-ide-中手动验证不使用-gui-自动化) 验证 |
+
+再点「Supervisor Prompt」旁的「复制」，粘贴到页面提示的位置（例如 Codex 的 `AGENTS.md`、Kiro 的 `.kiro/steering/agent-bridge-supervisor.md`）。
+
+**⑦ 开始多 Agent 协作**
+在 Supervisor 自己的界面中提需求，例如：
+
+> 把"标记完成"和"按标题搜索"两个功能分别交给 kiro 和 antigravity 并行实现，各自补充单元测试。完成后审查 diff、运行测试，再告诉我结果。
+
+Supervisor 会调用 `dispatch_task` 等工具。在 Manager「任务」页可以看到每个任务的状态、日志和 Diff（勾选"每 5 秒刷新"）。需要时可以在任务详情页取消任务。
+
+**⑧ 审查与合并**
+`成功` 只代表 Worker 正常结束，不代表验收通过。在任务详情页看「Bridge Checks」（修改了几个文件、有没有越界）和「Git Diff」，并在 worktree 中自己运行测试。确认后在 worktree 中提交，再回到主工作区合并分支 `agent/<task_id>`（命令见第 6 节）。AgentBridge 不会自动 push 或 merge。
+
+**⑨ 清理**
+合并后，在任务详情页点「清理 Worktree」，可勾选同时删除已合并的分支。有未提交修改、或分支还有未合并的提交时，Manager 会拒绝清理，避免丢失代码。
+
+以下第 1–9 节是不使用 Manager 的命令行方式，以及更多细节。
+
 ## 1. 安装 AgentBridge
 
 前提：Windows 10/11 x64，已安装 Python 3.12+ 和 Git for Windows。
@@ -55,7 +106,7 @@ enabled = false           # 例如：暂时不用 Antigravity
 
 完整选项见 [configuration.md](configuration.md)。
 
-> **不想手动编辑文件？** 运行 `.\scripts\start-manager.ps1` 打开 AgentBridge Manager（`http://127.0.0.1:8765`）。第 3、4 节的配置与注册、以及第 8 节的清理都可以在浏览器中完成：Agents 页启用/禁用 Agent，项目页选择 Supervisor 与 Worker 并「注册 MCP」。见 [manager.md](manager.md)。
+> 第 3、4、8 节也可以在 Manager 中完成，见第 0 节。
 
 ## 4. 为项目注册 MCP Server（选择主 Agent）
 

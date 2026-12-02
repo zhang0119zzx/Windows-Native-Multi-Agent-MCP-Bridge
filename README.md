@@ -11,7 +11,7 @@ AgentBridge 是一个本地 MCP Server。支持 MCP Client 的 Coding Agent（Co
 
 **第一次使用请看 [快速开始](docs/quickstart.md)**：安装、配置 Agent、为任意项目注册、派发任务、审查合并、清理和卸载。
 
-**图形化管理（v0.2.0）**：`.\scripts\start-manager.ps1` 打开 AgentBridge Manager（`http://127.0.0.1:8765`），在浏览器中配置 Agent、为项目选择 Supervisor 与 Worker、一键注册项目级 MCP、设置权限、查看任务、日志与 Diff。见 [docs/manager.md](docs/manager.md)。Manager 是可选的，关闭它不影响 MCP Server。
+**图形化管理（v0.2.0）**：双击桌面快捷方式 **AgentBridge Manager**（用 `.\scripts\create-manager-shortcut.ps1` 创建；或运行 `.\scripts\start-manager.ps1`），在浏览器（`http://127.0.0.1:8765`）中配置 Agent、为项目选择 Supervisor 与 Worker、一键注册 MCP、设置权限、查看任务、日志与 Diff。新手教程：[quickstart §0](docs/quickstart.md#0-用-manager-上手推荐)；完整说明：[docs/manager.md](docs/manager.md)。Manager 是可选的，关闭它不影响 MCP Server。
 
 ![AgentBridge Manager](docs/screenshots/04-project-detail.png)
 
@@ -23,7 +23,7 @@ v0.2.0 代码上的真实回归：Codex 5 项、Kiro + Antigravity 11 项全部�
 | --- | --- | --- | --- |
 | 作为 Worker：执行、写代码、resume、取消、并行 | ✅ | ✅ | ✅ |
 | 作为 Worker：`restricted_exec`（自行运行构建/测试） | ✅ 有沙箱（看不到按用户安装的 Python） | ✅ 有操作系统沙箱（只约束 shell 命令） | ⚠️ 默认拒绝：Windows 10 上没有沙箱。可在 Manager 中显式开启无沙箱执行（白名单命令，无操作系统隔离） |
-| 作为 Supervisor | ✅ Codex | ✅ Kiro IDE、Kiro CLI | ✅ Antigravity CLI（App/GUI 未验证） |
+| 作为 Supervisor | ✅ Codex | ✅ Kiro IDE、Kiro CLI | ✅ Antigravity CLI（项目级与用户级注册）；IDE 图形界面需手动验证 |
 
 所有组合都用真实 Agent 测试过，包括在一个独立项目中由每个 Supervisor 并行调度另外两个 Agent。详见 [docs/agent-compatibility.md](docs/agent-compatibility.md) 和 [docs/test-report.md](docs/test-report.md)。
 

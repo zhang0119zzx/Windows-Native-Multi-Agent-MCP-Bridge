@@ -25,7 +25,7 @@ Agent 版本：Codex CLI 0.171.0-alpha.13.2（桌面版内置）、kiro-cli 3.8.
 | Kiro CLI 3.8.1（headless） | 同上（headless 运行也加载工作区 MCP 配置） | ✅ | 独立项目中调度 Codex + Antigravity 并行（T12）。只信任 `@agent-bridge` 工具（`--trust-tools=@agent-bridge`） |
 | Codex 0.171 | `<项目>\.codex\config.toml`（项目需受信任） | ✅ | 本仓库中调度 Antigravity（T6），以及 Kiro + Antigravity 并行（T7）。独立项目中调度 Kiro + Antigravity 并行（T11） |
 | Antigravity CLI 1.5.22（headless） | `<项目>\.agents\mcp_config.json` | ✅ | 独立项目中调度 Codex + Kiro 并行（T10）。`agy mcp list` 只显示全局配置，但运行时会加载项目级文件（全局配置为空时仍调用成功）。需允许该次运行调用 `mcp(agent-bridge/*)` |
-| Antigravity App / IDE | `~/.gemini/antigravity/mcp_config.json` | 📄 | 未在 GUI 中实际调用（不使用 GUI 自动化）；配置格式与 CLI 相同 |
+| Antigravity App / IDE | 项目级 `<项目>\.agents\mcp_config.json`，或用户级 `~/.gemini/config/mcp_config.json`（Manager「用户级注册」，`--project-from-repository`） | ⚠️ | 同一份用户级注册已用真实 agy 会话验证（项目约束生效）；IDE 图形界面中的调用需要用户按 [manager.md §2](manager.md#在-antigravity-ide-中手动验证不使用-gui-自动化) 手动验证（不使用 GUI 自动化） |
 
 所有 Supervisor 都能看到同一个数据目录，派发给自己会被 `[self_dispatch_forbidden]` 拒绝。
 
@@ -35,7 +35,9 @@ Agent 版本：Codex CLI 0.171.0-alpha.13.2（桌面版内置）、kiro-cli 3.8.
 | --- | --- | --- | --- |
 | Kiro（`.kiro/settings/mcp.json`） | ✅ | ✅ `kiro-cli mcp list` 在项目目录中列出 agent-bridge | ✅ 真实 MCP STDIO：list_agents、health_check、dispatch_task（Antigravity 实际执行） |
 | Codex（`.codex/config.toml`） | ✅ | ✅ `codex mcp list --json` 显示 `--project todo` 的新参数（已信任的项目；验证后恢复原配置） | ✅ 真实 MCP STDIO：list_agents 返回项目约束；派发给自己被拒绝 |
-| Antigravity CLI（`.agents/mcp_config.json`） | ✅（脚本 Mock 往返测试） | 📄 `agy mcp list` 不显示项目级文件，未单独验证 | 📄 |
+| Antigravity CLI（`.agents/mcp_config.json`） | ✅ | ✅ 真实 headless agy 会话在项目中调用 list_agents、dispatch_task（codex 被 `worker_not_allowed` 拒绝，kiro 任务成功）、wait_tasks、get_task_result | ✅ |
+| Antigravity 用户级（`~/.gemini/config/mcp_config.json`，`--project-from-repository`） | ✅（需勾选确认；写入链接目标，不破坏 `~/.gemini/antigravity/mcp_config.json` 链接） | ✅ 真实 agy 会话（项目中没有项目级文件）：`mode = from_repository`，codex → `worker_not_allowed`，未配置的仓库 → `project_not_configured` | ✅ |
+| Antigravity IDE 图形界面 | 同上 | ⏳ 需要用户手动验证（步骤见 manager.md §2） | — |
 
 ## 3. Worker 兼容性（被 AgentBridge 以 Headless 方式启动）
 

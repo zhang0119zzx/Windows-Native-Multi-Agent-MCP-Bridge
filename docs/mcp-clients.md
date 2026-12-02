@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | Kiro | Kiro IDE 或 kiro-cli 读取 `<项目>\.kiro\settings\mcp.json`。Kiro IDE 作为主 Agent 不需要 kiro-cli | 需要 kiro-cli，并单独登录（与 IDE 登录不共享） |
 | Codex | Codex 桌面版、CLI、IDE 插件共用配置：项目级 `<项目>\.codex\config.toml`（仅可信项目） | 需要可用的 `codex.exe` 并已登录 |
-| Antigravity | agy 读取项目级 `<项目>\.agents\mcp_config.json`；App/IDE 读取 `~/.gemini/antigravity/mcp_config.json` | 需要 agy 并已登录 |
+| Antigravity | agy、App、IDE 都读取项目级 `<项目>\.agents\mcp_config.json` 与全局 `~/.gemini/config/mcp_config.json`（旧的 `~/.gemini/antigravity/mcp_config.json` 在迁移后是指向它的链接） | 需要 agy 并已登录 |
 
 验证状态见 [agent-compatibility.md §2](agent-compatibility.md)。
 
@@ -77,7 +77,7 @@ approval_mode = "approve"
 
 ```powershell
 scripts\register-mcp.ps1 -Client antigravity -Scope workspace -Workspace D:\Projects\demo   # agy：.agents\mcp_config.json
-scripts\register-mcp.ps1 -Client antigravity                                               # App/IDE：~/.gemini/antigravity/mcp_config.json
+scripts\register-mcp.ps1 -Client antigravity -Scope user -ByRepository                     # 用户级：~/.gemini/config/mcp_config.json，所有工作区共用，按任务仓库匹配项目
 scripts\register-mcp.ps1 -Client antigravity -ConfigPath <其他 mcp_config.json>
 ```
 

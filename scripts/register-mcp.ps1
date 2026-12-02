@@ -9,8 +9,14 @@
     codex        -Scope workspace: edits <Workspace>\.codex\config.toml (project scope, trusted projects only)
                  -Scope user: uses `codex mcp add/remove` (writes ~/.codex/config.toml)
     kiro         edits ~/.kiro/settings/mcp.json (-Scope user) or <Workspace>\.kiro\settings\mcp.json
-    antigravity  -Scope workspace: edits <Workspace>\.agents\mcp_config.json
-                 -Scope user: edits ~/.gemini/antigravity/mcp_config.json (App/IDE); -ConfigPath for any other file
+    antigravity  -Scope workspace: edits <Workspace>\.agents\mcp_config.json (agy CLI, App, IDE)
+                 -Scope user: edits ~/.gemini/config/mcp_config.json (global file of agy CLI, App and IDE; the older
+                 ~/.gemini/antigravity/mcp_config.json is a link to it after Antigravity's migration);
+                 -ConfigPath for any other file. Symbolic links are written through, never replaced.
+
+  -ByRepository (user scope): the server gets --project-from-repository instead of --project, so ONE user-level
+  entry serves every project: each task's repository selects the project, and repositories that are not a
+  configured project of this supervisor are refused.
 
   The registered command is:
     <repo>\.venv\Scripts\python.exe -m agent_bridge.server --supervisor <id> [--project <pid>] --data-dir <dir> --config <cfg>
@@ -28,6 +34,7 @@ param(
     [Parameter(Mandatory = $true)][ValidateSet('codex', 'kiro', 'antigravity')][string]$Client,
     [string]$Supervisor,
     [ValidatePattern('^[a-z0-9][a-z0-9_-]{0,63}$')][string]$Project,
+    [switch]$ByRepository,
     [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$ServerName = 'agent-bridge',
     [ValidateSet('user', 'workspace')][string]$Scope = 'user',
     [string]$Workspace,
@@ -47,14 +54,17 @@ if ($Supervisor -notmatch '^[a-z0-9][a-z0-9_-]{0,31}$') { throw "invalid supervi
 if (-not $BridgeConfig) { $BridgeConfig = Join-Path $DataDir 'agents.toml' }
 if (-not $Uninstall -and -not (Test-Path $Py)) { throw '.venv missing; run scripts\install.ps1 first' }
 
+if ($Project -and $ByRepository) { throw '-Project and -ByRepository are mutually exclusive' }
 $ServerArgs = @('-m', 'agent_bridge.server', '--supervisor', $Supervisor)
 if ($Project) { $ServerArgs += @('--project', $Project) }
+if ($ByRepository) { $ServerArgs += '--project-from-repository' }
 $ServerArgs += @('--data-dir', $DataDir)
 if (Test-Path $BridgeConfig) { $ServerArgs += @('--config', $BridgeConfig) }
 # Read-only tools that a supervisor may call without confirmation. Dispatch/cancel/cleanup still ask.
 $AutoApprove = @('list_agents', 'health_check', 'list_tasks', 'get_task_status', 'get_task_result', 'get_task_logs', 'wait_tasks', 'get_task_diff')
 
 function Backup-File([string]$path) {
+    $path = Resolve-LinkTarget $path
     if (Test-Path $path) {
         $bak = "$path.agentbridge-backup-$(Get-Date -Format yyyyMMddHHmmssfff)"
         Copy-Item $path $bak
@@ -62,8 +72,23 @@ function Backup-File([string]$path) {
     }
 }
 
+function Resolve-LinkTarget([string]$path) {
+    # Write THROUGH symbolic links (e.g. ~/.gemini/antigravity/mcp_config.json -> ~/.gemini/config/mcp_config.json)
+    # so the atomic move never replaces the link itself.
+    for ($i = 0; $i -lt 8; $i++) {
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        # Only symbolic links are followed; a hard link is the file itself and is edited in place.
+        if (-not $item -or $item.LinkType -ne 'SymbolicLink') { return $path }
+        $target = @($item.Target)[0]
+        if (-not [System.IO.Path]::IsPathRooted($target)) { $target = Join-Path (Split-Path -Parent $path) $target }
+        $path = $target
+    }
+    throw "too many symbolic links: $path"
+}
+
 function Write-Utf8NoBom([string]$path, [string]$text) {
     # Atomic: write a temp file next to the target, then move it over the target.
+    $path = Resolve-LinkTarget $path
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
     $tmp = "$path.agentbridge-tmp-$PID"
     [System.IO.File]::WriteAllText($tmp, $text, (New-Object System.Text.UTF8Encoding $false))
@@ -78,6 +103,8 @@ function Read-JsonDocument([string]$text) {
 }
 
 function Update-JsonConfig([string]$path, [bool]$withAutoApprove) {
+    # A symbolic link reports Length 0; read (and later write) its target so other servers are not lost.
+    $path = Resolve-LinkTarget $path
     $doc = $null
     if ((Test-Path $path) -and ((Get-Item $path).Length -gt 0)) {
         $text = [System.IO.File]::ReadAllText($path)
@@ -116,6 +143,7 @@ function ConvertTo-TomlString([string]$s) { '"' + ($s -replace '\\', '\\' -repla
 
 function Update-CodexProjectToml([string]$path) {
     # Edits only the [mcp_servers.<ServerName>] table (and its sub-tables); everything else is kept verbatim.
+    $path = Resolve-LinkTarget $path
     $text = if (Test-Path $path) { [System.IO.File]::ReadAllText($path) } else { '' }
     $nameRe = [regex]::Escape($ServerName)
     $ownHeader = "^\s*\[\s*mcp_servers\.(?:$nameRe|`"$nameRe`")(?:\.[^\]]*)?\s*\]"
@@ -218,8 +246,8 @@ switch ($Client) {
             if (-not $Workspace) { throw '-Workspace is required with -Scope workspace' }
             $path = Join-Path $Workspace '.agents\mcp_config.json'
         } else {
-            # Antigravity App / IDE. The Antigravity CLI (agy) uses ~/.gemini/config/mcp_config.json (pass -ConfigPath).
-            $path = Join-Path $HOME '.gemini\antigravity\mcp_config.json'
+            # Global file read by agy CLI, the Antigravity App and the IDE.
+            $path = Join-Path $HOME '.gemini\config\mcp_config.json'
         }
         Update-JsonConfig $path $false
     }

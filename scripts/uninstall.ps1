@@ -7,7 +7,7 @@
   2. Removes the generated Kiro agent profiles ~/.kiro/agents/agentbridge-*.json.
   3. With -Workspace: removes the project-level registrations (Kiro, Codex, Antigravity) from those projects.
   4. With -UserLevel: removes user-level registrations (Codex `codex mcp remove`, ~/.kiro/settings/mcp.json,
-     ~/.gemini/antigravity/mcp_config.json). Every edited file is backed up first by register-mcp.ps1.
+     ~/.gemini/config/mcp_config.json). Every edited file is backed up first by register-mcp.ps1.
   5. With -RemoveData: deletes the data directory (database, logs, agents.toml, worktrees folder).
   6. With -RemoveVenv: deletes the project's .venv.
   7. Removes the "AgentBridge Manager" desktop shortcut if scripts\create-manager-shortcut.ps1 created one.

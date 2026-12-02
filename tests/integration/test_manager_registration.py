@@ -104,6 +104,71 @@ async def test_register_update_uninstall_roundtrip(tmp_path: Path, client: str) 
         assert target.read_text(encoding="utf-8").strip() == OTHER_TOML.strip()
 
 
+async def test_user_level_registration_uses_repository_mode_and_writes_through_links(tmp_path: Path) -> None:
+    real = tmp_path / "config" / "mcp_config.json"
+    real.parent.mkdir()
+    real.write_text(json.dumps(OTHER_JSON, ensure_ascii=False), encoding="utf-8")
+    link = tmp_path / "antigravity" / "mcp_config.json"  # like Antigravity's migrated ~/.gemini/antigravity file
+    link.parent.mkdir()
+    try:
+        link.symlink_to(real)
+    except OSError:
+        pytest.skip("cannot create symbolic links here")
+    data_dir, config = tmp_path / "data", tmp_path / "agents.toml"
+    config.write_text("", encoding="utf-8")
+    res = await run_script(client="antigravity", workspace=None, user_file=link, supervisor="antigravity", project=None,
+                           data_dir=str(data_dir), config_path=str(config), uninstall=False)
+    assert res.ok, res.output
+    assert link.is_symlink(), "the link was replaced by a regular file"
+    status = read_status(None, "antigravity", Expected("antigravity", None, str(data_dir), str(config)), file=real)
+    assert status.consistent, status.mismatches
+    assert "--project-from-repository" in status.args and "--project" not in status.args
+    assert json.loads(real.read_text(encoding="utf-8"))["mcpServers"]["other-server"] == OTHER_JSON["mcpServers"]["other-server"]
+    assert list(real.parent.glob("mcp_config.json.agentbridge-backup-*")), "backup of the link target missing"
+    # a fixed --project at user level is flagged: it would apply one project's rules to every workspace
+    fixed = read_status(None, "antigravity", Expected("antigravity", None, str(data_dir), str(config)), file=real)
+    fixed.values["project"] = "p1"
+    from agent_bridge.manager.registration import _compare
+
+    assert any("--project-from-repository" in m for m in _compare(fixed, Expected("antigravity", None, str(data_dir), str(config))))
+    res = await run_script(client="antigravity", workspace=None, user_file=link, supervisor="antigravity", project=None,
+                           data_dir=str(data_dir), config_path=str(config), uninstall=True)
+    assert res.ok and link.is_symlink()
+    assert json.loads(real.read_text(encoding="utf-8"))["mcpServers"] == OTHER_JSON["mcpServers"]
+
+
+async def test_web_user_level_registration_requires_confirmation(tmp_path: Path, git_repo: Path, monkeypatch) -> None:
+    from starlette.testclient import TestClient
+
+    from agent_bridge.manager.app import create_app
+    from agent_bridge.manager.config_store import ConfigStore
+
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    cfg = tmp_path / "agents.toml"
+    cfg.write_text(f"[agents.antigravity]\nadapter = 'antigravity'\n[agents.kiro]\nadapter = 'kiro'\n"
+                   f"[projects.p]\npath = '{git_repo}'\nsupervisor = 'antigravity'\nworkers = ['kiro']\n", encoding="utf-8")
+    store = ConfigStore(cfg, data_dir=str(tmp_path / "data"))
+    app, mgr = create_app(store, port=8765)
+    base = "http://127.0.0.1:8765"
+    with TestClient(app, base_url=base) as client:
+        page = client.get("/projects/p").text
+        assert "用户级注册" in page and "--project-from-repository" in page
+        user_file = tmp_path / "home" / ".gemini" / "config" / "mcp_config.json"
+        r = client.post("/projects/p/register-user", data={"_csrf": mgr.csrf_token}, headers={"origin": base}, follow_redirects=False)
+        assert "勾选确认" in client.get(r.headers["location"]).text and not user_file.exists()
+        r = client.post("/projects/p/register-user", data={"_csrf": mgr.csrf_token, "confirm_user_scope": "yes"},
+                        headers={"origin": base}, follow_redirects=False)
+        assert "已在用户级配置" in client.get(r.headers["location"]).text
+        args = json.loads(user_file.read_text(encoding="utf-8"))["mcpServers"]["agent-bridge"]["args"]
+        assert "--project-from-repository" in args and args[args.index("--supervisor") + 1] == "antigravity"
+        assert "已注册（按任务仓库匹配项目）" in client.get("/projects/p").text
+        r = client.post("/projects/p/unregister-user", data={"_csrf": mgr.csrf_token}, headers={"origin": base}, follow_redirects=False)
+        assert "已从用户级配置" in client.get(r.headers["location"]).text
+        assert "agent-bridge" not in json.loads(user_file.read_text(encoding="utf-8")).get("mcpServers", {})
+    mgr.storage.close()
+
+
 async def test_invalid_values_never_reach_powershell(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         await run_script(client="kiro", workspace=tmp_path, supervisor="Bad Id", project="p", data_dir=str(tmp_path),

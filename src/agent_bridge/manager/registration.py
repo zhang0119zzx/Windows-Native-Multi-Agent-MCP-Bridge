@@ -35,6 +35,10 @@ class ClientSpec:
     fmt: Literal["json", "toml"]
     reload_hint: str
     notes: tuple[str, ...] = ()
+    #: user-level (global) config file relative to the home directory, offered only for clients whose
+    #: desktop app may not read the project-level file; None = project level only
+    user_rel_path: str | None = None
+    user_label: str = ""
 
 
 CLIENTS: dict[str, ClientSpec] = {
@@ -48,12 +52,20 @@ CLIENTS: dict[str, ClientSpec] = {
         ("Codex 只为可信项目加载项目级 .codex/config.toml。Manager 不会替你信任项目：请在 Codex 中打开该项目并信任一次。",),
     ),
     "antigravity": ClientSpec(
-        "antigravity", "Antigravity CLI（agy）", ".agents/mcp_config.json", "json",
-        "agy 每次运行时重新加载。",
-        ("Antigravity App / IDE 只读取用户级 ~/.gemini/antigravity/mcp_config.json，项目级注册只对 agy 生效。",
+        "antigravity", "Antigravity（agy / App / IDE）", ".agents/mcp_config.json", "json",
+        "agy 每次运行时重新加载；Antigravity App / IDE 需要在 MCP 设置中刷新或重新打开工作区。",
+        ("Antigravity 文档：项目级 .agents/mcp_config.json 与全局 ~/.gemini/config/mcp_config.json 对 agy、App、IDE 都有效。"
+         "如果 App / IDE 没有加载项目级注册，可使用下方的用户级注册。",
          "headless agy 需要允许 AgentBridge 工具：--settings '{\"permissions\":{\"allow\":[\"mcp(agent-bridge/*)\"]}}'。"),
+        user_rel_path=".gemini/config/mcp_config.json",
+        user_label="Antigravity 用户级（所有工作区共用）",
     ),
 }
+
+
+def user_config_path(client: str) -> Path | None:
+    spec = CLIENTS[client]
+    return Path.home() / spec.user_rel_path if spec.user_rel_path else None
 
 
 def norm(path: str | Path | None) -> str:
@@ -63,7 +75,7 @@ def norm(path: str | Path | None) -> str:
 @dataclass
 class Expected:
     supervisor: str
-    project: str
+    project: str | None  # None = user-level registration (--project-from-repository)
     data_dir: str
     config: str | None
 
@@ -104,9 +116,11 @@ def _entry(spec: ClientSpec, path: Path) -> dict[str, Any] | None:
     return entry if isinstance(entry, dict) else None
 
 
-def read_status(workspace: Path, client: str, expected: Expected | None = None) -> RegistrationStatus:
+def read_status(workspace: Path | None, client: str, expected: Expected | None = None, *,
+                file: Path | None = None) -> RegistrationStatus:
+    """Status of the agent-bridge entry in ``workspace``'s project-level file (or an explicit ``file``)."""
     spec = CLIENTS[client]
-    path = workspace / spec.rel_path
+    path = file if file is not None else (workspace or Path(".")) / spec.rel_path
     status = RegistrationStatus(client=client, file=path, file_exists=path.is_file())
     if not status.file_exists:
         return status
@@ -125,6 +139,8 @@ def read_status(workspace: Path, client: str, expected: Expected | None = None) 
     for i, arg in enumerate(status.args[:-1]):
         if arg in _FLAGS:
             status.values[_FLAGS[arg]] = status.args[i + 1]
+    if "--project-from-repository" in status.args:
+        status.values["by_repository"] = "yes"
     if expected:
         status.mismatches = _compare(status, expected)
     return status
@@ -139,7 +155,11 @@ def _compare(status: RegistrationStatus, exp: Expected) -> list[str]:
     out = []
     if v.get("supervisor") != exp.supervisor:
         out.append(f"--supervisor 为 {show('supervisor')}，项目 Supervisor 为 {exp.supervisor}")
-    if v.get("project") != exp.project:
+    if exp.project is None:
+        if v.get("project") or not v.get("by_repository"):
+            out.append("用户级注册应使用 --project-from-repository（按任务仓库匹配项目），不应固定 --project；"
+                       "否则其他工作区会绕过各自的项目限制")
+    elif v.get("project") != exp.project:
         out.append(f"--project 为 {show('project')}，应为 {exp.project}")
     if norm(v.get("data_dir")) != norm(exp.data_dir):
         out.append(f"--data-dir 为 {show('data_dir')}，当前数据目录为 {exp.data_dir}")
@@ -200,27 +220,36 @@ def _decode(raw: bytes) -> str:
 
 
 async def run_script(
-    *, client: str, workspace: Path, supervisor: str, project: str, data_dir: str,
-    config_path: str | None, uninstall: bool, timeout: float = 120,
+    *, client: str, workspace: Path | None, supervisor: str, project: str | None, data_dir: str,
+    config_path: str | None, uninstall: bool, timeout: float = 120, user_file: Path | None = None,
 ) -> ScriptResult:
-    """Run register-mcp.ps1 with an argument array (no shell). Every value is validated first."""
+    """Run register-mcp.ps1 with an argument array (no shell). Every value is validated first.
+
+    Project level: ``workspace`` + ``project``. User level: ``user_file`` (explicit path, so the file
+    the script edits is exactly the one the Manager reads) and the server gets
+    --project-from-repository instead of a fixed project."""
     if client not in CLIENTS:
         raise ValueError(f"unknown MCP client {client!r}")
-    if not AGENT_ID_RE.match(supervisor) or not PROJECT_ID_RE.match(project):
+    if not AGENT_ID_RE.match(supervisor) or (project is not None and not PROJECT_ID_RE.match(project)):
         raise ValueError("invalid supervisor or project id")
-    for value in (str(workspace), data_dir, config_path or ""):
+    if (user_file is None) == (workspace is None):
+        raise ValueError("give either a workspace (project level) or a user_file (user level)")
+    for value in (str(workspace or ""), str(user_file or ""), data_dir, config_path or ""):
         if any(c in value for c in '"\r\n\x00'):
             raise ValueError(f"unexpected character in path {value!r}")
-    if not workspace.is_dir():
-        raise ValueError(f"workspace {workspace} does not exist")
+    if workspace is not None and (not workspace.is_dir() or not project):
+        raise ValueError(f"workspace {workspace} does not exist or no project id given")
     problem = script_available()
     if problem:
         return ScriptResult(False, None, problem)
     args = [
         powershell() or "", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
-        "-Client", client, "-Scope", "workspace", "-Workspace", str(workspace),
-        "-Supervisor", supervisor, "-Project", project, "-DataDir", data_dir, "-Force",
+        "-Client", client, "-Supervisor", supervisor, "-DataDir", data_dir, "-Force",
     ]
+    if workspace is not None:
+        args += ["-Scope", "workspace", "-Workspace", str(workspace), "-Project", project or ""]
+    else:
+        args += ["-Scope", "user", "-ConfigPath", str(user_file), "-ByRepository"]
     if config_path:
         args += ["-BridgeConfig", config_path]
     if uninstall:

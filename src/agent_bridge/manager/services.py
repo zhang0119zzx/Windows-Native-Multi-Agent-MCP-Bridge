@@ -30,7 +30,7 @@ from ..models import TaskRecord
 from ..security.permissions import ensure_no_dangerous_args, redact_obj
 from ..workspace.git_worktree import WorktreeManager, run_git
 from .config_store import agents_table, child, set_value
-from .registration import CLIENTS, REPO_ROOT, Expected, codex_trust, norm, read_status
+from .registration import CLIENTS, REPO_ROOT, Expected, codex_trust, norm, read_status, user_config_path
 
 TASK_ID_RE = re.compile(r"^task_\d{14}_[0-9a-f]{8}$")
 _ADAPTER_REF_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*(:[A-Za-z_][A-Za-z0-9_]*)?$")
@@ -453,8 +453,30 @@ def registrations(config: BridgeConfig, project_id: str, project: ProjectConfig)
         rows.append({
             "client": kind, "spec": spec, "status": status, "is_supervisor_client": kind == sup_client,
             "trust": codex_trust(workspace) if kind == "codex" and status.registered else None,
+            "is_user": False, "label": spec.label, "path_label": spec.rel_path,
         })
+    if sup_client and user_config_path(sup_client):
+        rows.append(user_registration_row(config, project, sup_client))
     return rows
+
+
+#: older per-app user-level files; after Antigravity's migration they are links to ~/.gemini/config/mcp_config.json
+LEGACY_USER_FILES = {"antigravity": (".gemini/antigravity/mcp_config.json", ".gemini/antigravity-ide/mcp_config.json")}
+
+
+def user_registration_row(config: BridgeConfig, project: ProjectConfig, client: str) -> dict[str, Any]:
+    spec = CLIENTS[client]
+    path = user_config_path(client)
+    expected = Expected(supervisor=project.supervisor or client, project=None, data_dir=config.data_dir,
+                        config=config.source_path)
+    status = read_status(None, client, expected, file=path)
+    for rel in LEGACY_USER_FILES.get(client, ()):
+        legacy = Path.home() / rel
+        if legacy.is_file() and not legacy.is_symlink() and read_status(None, client, file=legacy).registered:
+            status.mismatches.append(
+                f"旧位置 {legacy} 中还有一个 agent-bridge 条目（Manager 不管理该文件，可能没有项目限制），请手动删除")
+    return {"client": client, "spec": spec, "status": status, "is_supervisor_client": True, "trust": None,
+            "is_user": True, "label": spec.user_label, "path_label": str(path)}
 
 
 async def git_status(path: str) -> dict[str, Any]:

@@ -79,10 +79,11 @@
       <tr><th>MCP Client</th><th>状态</th><th></th></tr>
       {% for reg in registrations %}{% set st = reg.status %}
       <tr>
-        <td><strong>{{ reg.spec.label }}</strong>{% if reg.is_supervisor_client %} <span class="badge b-info">当前 Supervisor</span>{% endif %}
-          <div class="small mono muted">{{ reg.spec.rel_path }}</div></td>
+        <td><strong>{{ reg.label }}</strong>{% if reg.is_user %} <span class="badge b-warn">用户级</span>{% elif reg.is_supervisor_client %} <span class="badge b-info">当前 Supervisor</span>{% endif %}
+          <div class="small mono muted">{{ reg.path_label }}</div></td>
         <td>{% if st.error %}<span class="badge b-bad">解析失败</span><div class="small">{{ st.error }}</div>
           {% elif not st.registered %}<span class="badge b-muted">未注册</span>
+          {% elif reg.is_user and not st.mismatches %}<span class="badge b-ok">已注册（按任务仓库匹配项目）</span>
           {% elif not reg.is_supervisor_client %}<span class="badge b-info">已注册（Supervisor：{{ st.values.get("supervisor") or "未设置" }}）</span>
             <div class="small">{% if st.values.get("project") %}项目 {{ st.values.get("project") }}{% else %}未限定项目：该 Server 可以派发给除自己以外的所有 Agent{% endif %}</div>
             {% if st.mismatches %}<ul class="small">{% for m in st.mismatches %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
@@ -91,8 +92,8 @@
           {% if reg.trust %}<div class="small">Codex 信任状态：{% if reg.trust == "trusted" %}<span class="badge b-ok">trusted</span>{% else %}<span class="badge b-warn">{{ reg.trust }}</span> 请在 Codex 中打开并信任此项目（Manager 不会替你信任）{% endif %}</div>{% endif %}
         </td>
         <td class="nowrap">{% if st.registered %}
-          <form method="post" action="/projects/{{ pid }}/unregister" class="inline-form" data-busy="卸载中…"
-                data-confirm="从 {{ reg.spec.rel_path }} 删除 agent-bridge？（会先备份；其他 MCP Server 不受影响）">{{ csrf_field() }}
+          <form method="post" action="/projects/{{ pid }}/{{ 'unregister-user' if reg.is_user else 'unregister' }}" class="inline-form" data-busy="卸载中…"
+                data-confirm="从 {{ reg.path_label }} 删除 agent-bridge？（会先备份；其他 MCP Server 不受影响{{ '；所有工作区都会失去该注册' if reg.is_user else '' }}）">{{ csrf_field() }}
             <input type="hidden" name="client" value="{{ reg.client }}"><button class="btn btn-sm btn-danger" {{ 'disabled' if script_problem else '' }}>卸载</button></form>{% endif %}</td>
       </tr>
       {% if st.registered %}<tr><td colspan="3"><div class="small muted">实际启动参数</div><pre class="block small">{{ st.command_line }}</pre></td></tr>{% endif %}
@@ -100,6 +101,19 @@
     </table>
     {% if sup_client %}
     <p class="help">{{ CLIENTS[sup_client].reload_hint }}{% for note in CLIENTS[sup_client].notes %}<br>{{ note }}{% endfor %}</p>
+    {% endif %}
+    {% if user_row %}
+    <div class="section-sep"></div>
+    <h3>用户级注册（可选，默认不使用）</h3>
+    <p class="small">写入 <code>{{ user_row.path_label }}</code>，所有工作区共用一项。启动参数使用 <code>--project-from-repository</code>：
+      每个任务按其仓库（git 根目录）匹配项目，仓库必须是 Supervisor 为 {{ p.supervisor }} 的已配置项目，并且只能派发给该项目的 Worker；其他仓库被拒绝。
+      修改前备份该文件，保留其他 MCP Server。该文件也被 agy CLI 读取：agy Worker 运行时也会启动一个 agent-bridge 进程，
+      但它处于 Worker 中，会拒绝任何派发（递归防护）。</p>
+    <form method="post" action="/projects/{{ pid }}/register-user" data-busy="注册中…">{{ csrf_field() }}
+      <label class="check small"><input type="checkbox" name="confirm_user_scope" value="yes" required>
+        <span>我确认修改用户级配置（影响所有工作区中的 {{ CLIENTS[sup_client].label }}）</span></label>
+      <button class="btn btn-sm" {{ 'disabled' if script_problem else '' }}>{{ '更新用户级注册' if user_row.status.registered else '用户级注册' }}</button>
+    </form>
     {% endif %}
     <p class="help">修改 Worker 或默认权限后不需要重新注册（启动参数只含 <code>--project {{ pid }}</code>），但运行中的 MCP Server 需重启才会读取新配置。</p>
   </div>

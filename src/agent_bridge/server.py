@@ -67,12 +67,14 @@ def setup_logging(config: BridgeConfig, level: str) -> None:
 class App:
     """Holds the long-lived objects; created before the MCP loop, started in the lifespan."""
 
-    def __init__(self, config: BridgeConfig, supervisor: str | None, project: str | None = None) -> None:
+    def __init__(self, config: BridgeConfig, supervisor: str | None, project: str | None = None,
+                 project_from_repository: bool = False) -> None:
         self.config = config
         self.supervisor = supervisor
         self.storage = Storage(config.db_path)
         self.registry = AgentRegistry(config)
-        self.manager = TaskManager(config, self.storage, self.registry, supervisor=supervisor, project=project)
+        self.manager = TaskManager(config, self.storage, self.registry, supervisor=supervisor, project=project,
+                                   project_from_repository=project_from_repository)
 
 
 async def _call(fn: Callable[[], Awaitable[Any]] | Callable[[], Any]) -> Any:
@@ -234,6 +236,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("command", nargs="?", choices=["serve", "doctor", "selftest"], default="serve")
     parser.add_argument("--supervisor", help="agent ID of the MCP client that launches this server (e.g. codex)")
     parser.add_argument("--project", help="project ID from [projects]: only its workers can receive tasks")
+    parser.add_argument("--project-from-repository", action="store_true",
+                        help="for user-level registrations: each task's repository selects the project from [projects] "
+                             "(must have this supervisor); other repositories are refused")
     parser.add_argument("--config", help="path of agents.toml")
     parser.add_argument("--data-dir", help="runtime data directory (database, logs, worktrees)")
     parser.add_argument("--log-level", default=os.environ.get("AGENT_BRIDGE_LOG_LEVEL", "INFO"))
@@ -261,6 +266,8 @@ async def _selftest(args: argparse.Namespace) -> dict[str, Any]:
                         ("--data-dir", args.data_dir)):
         if value:
             server_args += [flag, value]
+    if args.project_from_repository:
+        server_args.append("--project-from-repository")
     params = StdioServerParameters(command=sys.executable, args=server_args, env=dict(os.environ))
     async with Client(params, read_timeout_seconds=120) as client:
         tools = sorted(t.name for t in (await client.list_tools()).tools)
@@ -297,6 +304,12 @@ def main(argv: list[str] | None = None) -> None:
     if project and not PROJECT_ID_RE.match(project):
         print(f"invalid --project {project!r}", file=sys.stderr)
         raise SystemExit(2)
+    if project and args.project_from_repository:
+        print("--project and --project-from-repository are mutually exclusive", file=sys.stderr)
+        raise SystemExit(2)
+    if args.project_from_repository and not supervisor:
+        print("--project-from-repository needs --supervisor", file=sys.stderr)
+        raise SystemExit(2)
     try:
         config = load_config(args.config, args.data_dir)
     except BridgeError as exc:
@@ -309,7 +322,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
         return
 
-    app = App(config, supervisor, project)
+    app = App(config, supervisor, project, args.project_from_repository)
 
     if args.command == "doctor":
         report = asyncio.run(_doctor(app))

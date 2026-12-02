@@ -90,6 +90,100 @@ async def test_without_project_behaviour_is_unchanged(tmp_path: Path, git_repo: 
     mgr.storage.close()
 
 
+async def test_project_from_repository_mode_for_user_level_registrations(tmp_path: Path, git_repo: Path) -> None:
+    from ..conftest import git
+
+    other_repo = tmp_path / "other"
+    other_repo.mkdir()
+    (other_repo / "f.txt").write_text("x", encoding="utf-8")
+    for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "-m", "i")):
+        git(other_repo, *args)
+    stranger = tmp_path / "stranger"
+    stranger.mkdir()
+    git(stranger, "init", "-q", "-b", "main")
+    config = fake_config(tmp_path, fake3=AgentConfig(adapter="fake_adapter:FakeAdapter"))
+    config.projects = {
+        "mine": ProjectConfig(path=str(git_repo), supervisor="sup", workers=["fake1"], default_permission_profile="workspace_write"),
+        "theirs": ProjectConfig(path=str(other_repo), supervisor="codex", workers=["fake1"]),
+        "unset": ProjectConfig(path=str(stranger), workers=["fake1"]),
+    }
+    mgr = make_manager(config)
+    mgr.project_from_repository = True
+    await mgr.start()
+    try:
+        out = await mgr.dispatch(spec(git_repo / "src", "fake1"))  # a subfolder of the same repository counts
+        assert out["permission_profile"] == "workspace_write"
+        # ...but a separate repository nested inside the project does not inherit its workers
+        nested = git_repo / "vendor" / "lib"
+        nested.mkdir(parents=True)
+        (nested / "x.txt").write_text("x", encoding="utf-8")
+        for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "-m", "i")):
+            git(nested, *args)
+        with pytest.raises(BridgeError) as err:
+            await mgr.dispatch(spec(nested, "fake1"))
+        assert err.value.code == "project_not_configured"
+        # a .git FILE pointing at another repository is refused the same way
+        gitfile = git_repo / "docs"
+        gitfile.mkdir()
+        (gitfile / ".git").write_text(f"gitdir: {other_repo / '.git'}\n", encoding="utf-8")
+        with pytest.raises(BridgeError) as err:
+            await mgr.dispatch(spec(gitfile, "fake1"))
+        assert err.value.code in ("project_not_configured", "workspace_error")
+        agents = {a["agent"]: a for a in mgr.list_agents()["agents"]}
+        assert agents["fake1"]["dispatchable"] and not agents["fake2"]["dispatchable"]
+        with pytest.raises(BridgeError) as err:
+            await mgr.dispatch(spec(git_repo, "fake2"))
+        assert err.value.code == "worker_not_allowed"
+        with pytest.raises(BridgeError) as err:
+            await mgr.dispatch(spec(other_repo, "fake1"))
+        assert err.value.code == "supervisor_mismatch"
+        with pytest.raises(BridgeError) as err:
+            await mgr.dispatch(spec(stranger, "fake1"))
+        assert err.value.code == "supervisor_mismatch"  # a user-level server needs an explicit supervisor
+        with pytest.raises(BridgeError) as err:
+            await mgr.dispatch(spec(tmp_path, "fake1"))
+        assert err.value.code in ("project_not_configured", "invalid_repository")
+        await wait_for(mgr, out["task_id"])
+        info = mgr.list_agents()["project"]
+        assert info["mode"] == "from_repository" and [p["id"] for p in info["projects"]] == ["mine"]
+        inst = [i for i in mgr.storage.list_instances() if i["instance_id"] == mgr.instance_id][0]
+        assert inst["project"] == "@repository"
+        # the worker is removed from the project; a restarted server refuses retry/resume
+        config.projects["mine"] = ProjectConfig(path=str(git_repo), supervisor="sup", workers=["fake3"])
+        for call in (lambda: mgr.retry(out["task_id"]), lambda: mgr.resume(out["task_id"], "x", None)):
+            with pytest.raises(BridgeError) as err:
+                await call()
+            assert err.value.code == "worker_not_allowed"
+    finally:
+        await mgr.shutdown()
+        mgr.storage.close()
+
+
+async def test_project_not_configured_repository_is_refused(tmp_path: Path, git_repo: Path) -> None:
+    config = fake_config(tmp_path)
+    config.projects = {}
+    mgr = make_manager(config)
+    mgr.project_from_repository = True
+    with pytest.raises(BridgeError) as err:
+        await mgr.dispatch(spec(git_repo, "fake1"))
+    assert err.value.code == "project_not_configured" and "AgentBridge Manager" in err.value.message
+    assert any("no project" in w for w in mgr.project_warnings())
+    mgr.storage.close()
+
+
+def test_project_and_from_repository_are_exclusive(tmp_path: Path) -> None:
+    from agent_bridge.adapters.registry import AgentRegistry
+    from agent_bridge.scheduler.manager import TaskManager
+
+    config = fake_config(tmp_path)
+    with pytest.raises(BridgeError):
+        TaskManager(config, Storage(config.db_path), AgentRegistry(config), supervisor="s", project="p", project_from_repository=True)
+    from agent_bridge.server import main
+
+    with pytest.raises(SystemExit):
+        main(["--project", "p", "--project-from-repository", "doctor"])
+
+
 def test_server_constructs_task_manager_with_project(tmp_path: Path, git_repo: Path) -> None:
     from agent_bridge.server import App
 

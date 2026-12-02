@@ -208,3 +208,125 @@ async def test_real_manager_registration_and_antigravity_unsandboxed_opt_in(tmp_
         out_dir = Path(os.environ.get("AGENT_BRIDGE_REAL_E2E_ROOT") or root)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / f"evidence-{root.name}.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _setup(tmp_path: Path, name: str) -> tuple[Path, Path, Path, ConfigStore, TestClient, Any]:
+    root = Path(os.environ.get("AGENT_BRIDGE_REAL_E2E_ROOT") or tmp_path) / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    repo = root / "独立 验收项目"
+    _make_repo(repo)
+    cfg = root / "agents.toml"
+    shutil.copyfile(os.environ["AGENT_BRIDGE_REAL_CONFIG"], cfg)
+    store = ConfigStore(cfg, data_dir=str(root / "data"))
+    app, mgr = create_app(store, port=8765)
+    return root, repo, cfg, store, TestClient(app, base_url=BASE), mgr
+
+
+async def test_real_antigravity_cli_supervisor_calls_tools_after_manager_registration(tmp_path: Path) -> None:
+    """Manager registers Antigravity as the project's Supervisor (.agents/mcp_config.json); a real headless
+    agy session in that project calls list_agents, a refused dispatch and a real dispatch to its worker."""
+    if not {"antigravity", "kiro"} <= set(AGENTS) or not os.environ.get("AGENT_BRIDGE_REAL_CONFIG"):
+        pytest.skip("set AGENT_BRIDGE_REAL_AGENTS to include antigravity and kiro, and AGENT_BRIDGE_REAL_CONFIG")
+    from agent_bridge.processes.windows import resolve_executable
+    from agent_bridge.storage.sqlite import Storage
+
+    from .test_real_independent_project import _tool_calls
+
+    from agent_bridge.manager.registration import user_config_path
+
+    if read_status(None, "antigravity", file=user_config_path("antigravity")).registered:
+        # Observed with agy 1.5.22: a user-level entry named agent-bridge shadows the project-level one.
+        pytest.skip("a user-level agent-bridge registration exists in ~/.gemini/config/mcp_config.json; "
+                    "agy would use it instead of this test's project-level registration")
+    root, repo, cfg, store, web, mgr = _setup(tmp_path, "agy-supervisor")
+    tok = mgr.csrf_token
+    evidence: dict[str, Any] = {"repo": str(repo)}
+    try:
+        r = web.post("/projects", data={"path": [str(repo)], "_csrf": [tok]}, headers={"origin": BASE}, follow_redirects=False)
+        pid = r.headers["location"].rsplit("/", 1)[1]
+        _post(web, tok, f"/projects/{pid}", {"supervisor": "antigravity", "workers": ["kiro"], "default_permission_profile": "read_only"})
+        _post(web, tok, f"/projects/{pid}/register", {})
+        status = read_status(repo, "antigravity")
+        assert status.registered and status.values["project"] == pid and status.values["supervisor"] == "antigravity"
+        evidence["registration"] = {"file": str(status.file), "command": status.command_line}
+
+        agy = resolve_executable(r"%LOCALAPPDATA%\agy\bin\agy.exe") or resolve_executable("agy")
+        assert agy, "agy not installed"
+        prompt = (
+            "Use the MCP server named agent-bridge. Do exactly these steps and nothing else:\n"
+            "1. Call its list_agents tool. Note the values project.id and project.workers.\n"
+            f"2. Call its dispatch_task tool with agent='codex', title='probe', prompt='noop', repository='{repo}', "
+            "permission_profile='read_only'. It is expected to fail; note the error code in square brackets.\n"
+            f"3. Call its dispatch_task tool with agent='kiro', title='hello', repository='{repo}', permission_profile='read_only', "
+            "prompt='Reply with exactly the token AB_SUPERVISOR_OK and nothing else.'. Note the task_id.\n"
+            "4. Call its wait_tasks tool with that task_id and timeout_seconds=150, then call get_task_result for it.\n"
+            "Finally answer in one line: PROJECT=<project.id> WORKERS=<workers> CODEX=<error code> KIRO=<status of the kiro task>"
+        )
+        settings = {"permissions": {"allow": ["mcp(agent-bridge/*)"]}}
+        args = [agy.path, "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan",
+                "--settings", json.dumps(settings)]
+        stdin = (json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n").encode("utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_BRIDGE_")}
+        proc = subprocess.run(args, cwd=repo, input=stdin, capture_output=True, timeout=900, env=env)
+        out = proc.stdout.decode("utf-8", errors="replace")
+        calls = _tool_calls(out)
+        final = ""
+        for line in out.splitlines():
+            if line.startswith("{") and '"result"' in line:
+                obj = json.loads(line)
+                if obj.get("event") == "result":
+                    final = (obj.get("result") or {}).get("response") or ""
+        evidence.update(exit_code=proc.returncode, tool_calls=calls, final=final[-2000:])
+        storage = Storage(Path(root / "data") / "agent_bridge.sqlite")
+        tasks, _ = storage.list_tasks(limit=10)
+        evidence["tasks"] = [{"task_id": t.task_id, "agent": t.agent, "status": t.status.value, "summary": (t.summary or "")[:200]}
+                             for t in tasks]
+        storage.close()
+        assert any(c.startswith("list_agents") for c in calls), (calls, out[-3000:])
+        assert sum(1 for c in calls if c.startswith("dispatch_task")) >= 2, calls
+        assert f"PROJECT={pid}" in final and "worker_not_allowed" in final, final
+        assert [t["agent"] for t in evidence["tasks"]] == ["kiro"], evidence["tasks"]  # codex refused, kiro ran
+        assert evidence["tasks"][0]["status"] == "succeeded" and "AB_SUPERVISOR_OK" in evidence["tasks"][0]["summary"]
+        _post(web, tok, f"/projects/{pid}/unregister", {"client": "antigravity"})
+        assert not read_status(repo, "antigravity").registered
+    finally:
+        web.close()
+        mgr.storage.close()
+        (root / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+async def test_real_user_level_registration_command_enforces_projects_by_repository(tmp_path: Path) -> None:
+    """Quota-free: the user-level entry written by the Manager (to a temp file instead of your real
+    ~/.gemini/config/mcp_config.json) starts a real MCP server that resolves the project per repository."""
+    if not os.environ.get("AGENT_BRIDGE_REAL_CONFIG"):
+        pytest.skip("set AGENT_BRIDGE_REAL_CONFIG")
+    from agent_bridge.manager.registration import run_script
+
+    root, repo, cfg, store, web, mgr = _setup(tmp_path, "user-level")
+    tok = mgr.csrf_token
+    stranger = root / "未配置仓库"
+    _make_repo(stranger)
+    try:
+        r = web.post("/projects", data={"path": [str(repo)], "_csrf": [tok]}, headers={"origin": BASE}, follow_redirects=False)
+        pid = r.headers["location"].rsplit("/", 1)[1]
+        _post(web, tok, f"/projects/{pid}", {"supervisor": "antigravity", "workers": ["kiro"]})
+        user_file = root / "user-mcp_config.json"
+        config = store.config()
+        res = await run_script(client="antigravity", workspace=None, user_file=user_file, supervisor="antigravity", project=None,
+                               data_dir=config.data_dir, config_path=config.source_path, uninstall=False)
+        assert res.ok, res.output
+        status = read_status(None, "antigravity", file=user_file)
+        async with mcp_session(status.command or "", status.args) as c:
+            info = (await c.call_tool("list_agents", {})).structured_content["project"]
+            assert info["mode"] == "from_repository" and pid in [p["id"] for p in info["projects"]]
+            codex = await c.call_tool("dispatch_task", {"agent": "codex", "title": "x", "prompt": "x", "repository": str(repo),
+                                                        "permission_profile": "read_only"})
+            assert codex.is_error and "worker_not_allowed" in _text(codex)
+            other = await c.call_tool("dispatch_task", {"agent": "kiro", "title": "x", "prompt": "x", "repository": str(stranger),
+                                                        "permission_profile": "read_only"})
+            assert other.is_error and "project_not_configured" in _text(other)
+        (root / "evidence.json").write_text(json.dumps({"command": status.command_line, "project_info": info,
+                                                        "codex": _text(codex)[:300], "stranger": _text(other)[:300]},
+                                                       ensure_ascii=False, indent=2), encoding="utf-8")
+    finally:
+        web.close()
+        mgr.storage.close()

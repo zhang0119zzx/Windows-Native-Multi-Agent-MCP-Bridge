@@ -15,7 +15,9 @@ allowed commands run without OS isolation; ``--sandbox`` is still passed so newe
 from __future__ import annotations
 
 import json
+import os
 import re
+from pathlib import Path
 from typing import Any
 
 from ..errors import BridgeError
@@ -75,6 +77,74 @@ _NO_SHELL_NOTE = {
 }
 
 
+_COMMAND_GRANTS = ("command(", "unsandboxed(", "always-proceed")
+#: agy's own settings files that may hold permission rules (user level, and inside the worktree).
+USER_SETTINGS_FILES = (r"~\.gemini\antigravity-cli\settings.json", r"~\.gemini\settings.json")
+WORKSPACE_SETTINGS_FILES = (r".agents\settings.json", r".gemini\settings.json")
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for k, v in value.items() for s in (*_strings(k), *_strings(v))]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
+def settings_text_grants(text: str) -> bool:
+    """Decode the JSON (so escapes such as \\u0063ommand are seen as agy sees them) and look for command
+    grants in every string. Anything that is not valid JSON counts as granting (fail closed)."""
+    try:
+        decoded = _strings(json.loads(text)) if text.strip() else []
+    except ValueError:
+        return True
+    blob = "\n".join(decoded).lower()
+    return any(marker in blob for marker in _COMMAND_GRANTS)
+
+
+def grants_commands(args: list[str]) -> bool:
+    """True if agy CLI args would allow running commands: always-proceed, or --settings (inline JSON or
+    a file) containing command(...) / unsandboxed(...) rules. Unparsable values, unreadable files and
+    relative settings paths (agy would resolve them in the worktree) count as granting: fail closed."""
+    if any(marker in arg.lower() for arg in args for marker in _COMMAND_GRANTS):
+        return True
+    for i, arg in enumerate(args):
+        value = None
+        if arg == "--settings" and i + 1 < len(args):
+            value = args[i + 1]
+        elif arg.startswith("--settings="):
+            value = arg.split("=", 1)[1]
+        if value is None:
+            continue
+        if value.lstrip().startswith("{"):
+            if settings_text_grants(value):
+                return True
+            continue
+        path = Path(os.path.expandvars(value)).expanduser()
+        if not path.is_absolute():
+            return True
+        try:
+            if settings_text_grants(path.read_text(encoding="utf-8")):
+                return True
+        except (OSError, UnicodeDecodeError):
+            return True
+    return False
+
+
+def settings_files_grant(paths: list[Path]) -> list[str]:
+    """Existing agy settings files among ``paths`` that grant commands (or cannot be read/parsed)."""
+    found = []
+    for path in paths:
+        try:
+            if path.is_file() and settings_text_grants(path.read_text(encoding="utf-8")):
+                found.append(str(path))
+        except (OSError, UnicodeDecodeError):
+            found.append(str(path))
+    return found
+
+
 class AntigravityAdapter(BaseAgentAdapter):
     adapter_name = "antigravity"
     default_executable = "agy"
@@ -100,14 +170,78 @@ class AntigravityAdapter(BaseAgentAdapter):
     }
     mcp_client = "antigravity"
 
+    # ------------------------------------------------------------------ command-execution gate
+    def _unsandboxed_allowed(self) -> bool:
+        return bool(self.config.options.get("allow_unsandboxed_exec", False))
+
+    def _exec_permitted(self) -> bool:
+        return self.os_sandbox_supported() or self._unsandboxed_allowed()
+
+    def _raw_args(self, profile: str) -> list[str]:
+        """CLI args of a profile WITHOUT the gate (for descriptions); [] if the profile has no mapping."""
+        if profile in self.config.permission_args:
+            return list(self.config.permission_args[profile])
+        return list(self.default_permission_args.get(profile, []))
+
+    def _runs_commands(self, profile: str, args: list[str]) -> bool:
+        return profile == "restricted_exec" or grants_commands(args + list(self.config.extra_args))
+
+    def _check_settings_files(self, workspace: Path | None) -> None:
+        """agy also reads its own settings files; command allow rules there would let any profile run
+        commands without a sandbox. Refuse while the gate is closed (fail closed on unreadable files)."""
+        if self._exec_permitted():
+            return
+        paths = [Path(os.path.expanduser(p)) for p in USER_SETTINGS_FILES]
+        if workspace is not None:
+            paths += [workspace / p for p in WORKSPACE_SETTINGS_FILES]
+        found = settings_files_grant(paths)
+        if found:
+            raise BridgeError(
+                "capability_not_supported",
+                f"agy settings file(s) {', '.join(found)} contain command allow rules (or cannot be parsed). This system has no "
+                "agy terminal sandbox and allow_unsandboxed_exec = false, so AgentBridge refuses Antigravity tasks "
+                "until those rules are removed (or no-sandbox execution is enabled in AgentBridge Manager).",
+            )
+
+    def _check_exec_gate(self, profile: str, args: list[str]) -> None:
+        """No OS sandbox + allow_unsandboxed_exec = false => refuse restricted_exec and ANY other profile
+        whose (user-configured) args or extra_args would let agy run commands. Hand-written
+        permission_args / extra_args only take effect after this gate."""
+        if self._exec_permitted():
+            return
+        self._check_settings_files(None)
+        if not self._runs_commands(profile, args):
+            return
+        if profile == "restricted_exec":
+            raise BridgeError(
+                "capability_not_supported",
+                "restricted_exec for Antigravity needs agy's terminal sandbox, which requires Windows 11 24H2+. "
+                "On this system allowed commands (python, node, ...) would run without OS isolation, and they can "
+                "execute arbitrary code. Use another worker for build/test tasks, or opt in explicitly with "
+                "[agents.<id>.options] allow_unsandboxed_exec = true (AgentBridge Manager: Security page). "
+                "Hand-written permission_args do not bypass this check.",
+            )
+        raise BridgeError(
+            "capability_not_supported",
+            f"the configured CLI arguments of agent {self.agent_id!r} for profile {profile!r} (permission_args / extra_args) "
+            "would let agy run commands (command(...) / unsandboxed(...) allow rules or always-proceed), but this system "
+            "has no agy terminal sandbox and allow_unsandboxed_exec = false",
+        )
+
     def describe_enforcement(self, profile: str) -> dict[str, str]:
         base = super().describe_enforcement(profile)
-        if profile == "restricted_exec" and profile not in self.config.permission_args:
-            base["os"] = (
-                "agy terminal sandbox (--sandbox)" if self.os_sandbox_supported() else
-                "NONE: this Windows build has no agy terminal sandbox (needs Windows 11 24H2); allow-listed commands run "
-                "WITHOUT OS isolation because allow_unsandboxed_exec = true"
-            )
+        args = self._raw_args(profile) if profile != "restricted_exec" or profile in self.config.permission_args else ["--sandbox"]
+        if not self._runs_commands(profile, args):
+            return base
+        if self.os_sandbox_supported():
+            base["os"] = ("agy terminal sandbox (--sandbox)" if "--sandbox" in args else
+                          "agy terminal sandbox is available, but the configured args do not pass --sandbox: commands run WITHOUT OS isolation")
+        elif self._unsandboxed_allowed():
+            base["os"] = ("NONE: this Windows build has no agy terminal sandbox (needs Windows 11 24H2); commands allowed by the "
+                          "CLI rules run WITHOUT OS isolation because allow_unsandboxed_exec = true")
+        else:
+            base["os"] = ("refused: this Windows build has no agy terminal sandbox and allow_unsandboxed_exec = false, "
+                          "so tasks with this profile are not dispatched")
         return base
 
     def sandbox_info(self) -> dict[str, Any]:
@@ -127,6 +261,7 @@ class AntigravityAdapter(BaseAgentAdapter):
                 "关闭（默认）：本机没有 agy 终端沙箱时，派发 restricted_exec 返回 capability_not_supported。"
                 "开启：restricted_exec 使用 --mode accept-edits 与每次运行的命令白名单（--settings），"
                 "白名单以外的命令被 agy 拒绝；没有操作系统隔离。"
+                "手动配置的 permission_args / extra_args 不能绕过此开关：关闭时，任何会让 agy 执行命令的参数都会被拒绝。"
             ),
             risk=UNSANDBOXED_RISK,
         )]
@@ -171,20 +306,15 @@ class AntigravityAdapter(BaseAgentAdapter):
 
     def permission_args(self, profile: str) -> list[str]:
         if profile == "restricted_exec" and profile not in self.config.permission_args:
-            if not self.os_sandbox_supported() and not self.config.options.get("allow_unsandboxed_exec", False):
-                raise BridgeError(
-                    "capability_not_supported",
-                    "restricted_exec for Antigravity needs agy's terminal sandbox, which requires Windows 11 24H2+. "
-                    "On this system allowed commands (python, node, ...) would run without OS isolation, and they can "
-                    "execute arbitrary code. Use another worker for build/test tasks, or opt in explicitly with "
-                    "[agents.<id>.options] allow_unsandboxed_exec = true.",
-                )
+            self._check_exec_gate(profile, [])
             allow = []
             for pattern in self._exec_allow():
                 allow += [f"command(regex:{pattern})", f"unsandboxed(regex:{pattern})"]
             settings = {"permissions": {"allow": allow}}
             return ["--mode", "accept-edits", "--sandbox", "--settings", json.dumps(settings, separators=(",", ":"))]
-        return super().permission_args(profile)
+        args = super().permission_args(profile)
+        self._check_exec_gate(profile, args)
+        return args
 
     async def build_command(self, request: RunRequest, exe: ResolvedExecutable) -> CommandSpec:
         # No --disable-slash-commands: agy 1.5.22 warns that it makes --mode ineffective. Prompts
@@ -192,6 +322,7 @@ class AntigravityAdapter(BaseAgentAdapter):
         # end the session with an ERROR result instead of running.
         args = ["--input-format", "stream-json", "--output-format", "stream-json"]
         args += self.permission_args(request.permission_profile)
+        self._check_settings_files(request.cwd)  # settings files inside the worktree
         model = request.model or self.config.model
         if model:
             args += ["--model", model]

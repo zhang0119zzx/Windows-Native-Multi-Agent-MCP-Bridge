@@ -41,7 +41,7 @@ from ..storage.sqlite import Storage
 from ..workspace.git_worktree import BRANCH_PREFIX, run_git
 from . import services as svc
 from .config_store import ConfigStore
-from .registration import CLIENTS, read_status, run_script, script_available
+from .registration import CLIENTS, read_status, run_script, script_available, user_config_path
 from .system import HealthCache, live_instances, windows_info
 
 HERE = Path(__file__).parent
@@ -313,7 +313,8 @@ class ManagerApp:
             git=await svc.git_status(project.path),
             supervisors=svc.supervisor_choices(config), workers=svc.worker_choices(config),
             registrations=regs, sup_client=client,
-            sup_registered=any(r["is_supervisor_client"] and r["status"].registered for r in regs),
+            sup_registered=any(r["is_supervisor_client"] and not r["is_user"] and r["status"].registered for r in regs),
+            user_row=next((r for r in regs if r["is_user"]), None),
             prompt=svc.supervisor_prompt(config, pid, project),
             placement=svc.PROMPT_PLACEMENT.get(client or "", "Supervisor 的项目规则文件"),
             sandbox_notes=sandbox_notes, windows=self.windows, script_problem=script_available(),
@@ -497,6 +498,43 @@ class ManagerApp:
         return f"/projects/{pid}", "success", (f"已从 {after.file} 删除 agent-bridge（已备份，其他 MCP Server 未改动）。"
                                                f"{CLIENTS[client].reload_hint}")
 
+    def _user_scope_target(self, pid: str) -> tuple[BridgeConfig, Any, str, Path]:
+        config = self._config()
+        project = config.projects.get(pid)
+        if project is None:
+            raise BridgeError("unknown_project", f"项目 {pid} 不存在")
+        client = svc.supervisor_client(config, project)
+        path = user_config_path(client) if client else None
+        if not project.supervisor or not client or path is None:
+            raise BridgeError("invalid_argument", "该项目的 Supervisor 没有用户级注册选项")
+        return config, project, client, path
+
+    async def project_register_user(self, request: Request, form: FormData) -> tuple[str | None, str, str]:
+        pid = svc.check_project_id(request.path_params["project_id"])
+        if form.get("confirm_user_scope") != "yes":
+            raise BridgeError("confirmation_required", "用户级注册会修改所有工作区共用的配置文件，请勾选确认后再操作")
+        config, project, client, path = self._user_scope_target(pid)
+        result = await run_script(client=client, workspace=None, user_file=path, supervisor=project.supervisor or client,
+                                  project=None, data_dir=config.data_dir, config_path=config.source_path, uninstall=False)
+        row = svc.user_registration_row(config, project, client)
+        if not result.ok or not row["status"].consistent:
+            detail = "; ".join(row["status"].mismatches) or row["status"].error or ""
+            raise BridgeError("registration_failed", f"用户级注册未完成：{detail} {result.output[-800:]}")
+        supervised = [p.display_name for p in config.projects.values() if p.supervisor == project.supervisor]
+        return f"/projects/{pid}", "success", (
+            f"已在用户级配置 {path} 注册 agent-bridge（--supervisor {project.supervisor} --project-from-repository，"
+            f"修改前已备份，其他 MCP Server 未改动）。所有工作区共用这一项：任务仓库必须是 Supervisor 为 {project.supervisor} "
+            f"的已配置项目（当前：{'、'.join(supervised)}），且只能派发给该项目的 Worker。{CLIENTS[client].reload_hint}")
+
+    async def project_unregister_user(self, request: Request, form: FormData) -> tuple[str | None, str, str]:
+        pid = svc.check_project_id(request.path_params["project_id"])
+        config, project, client, path = self._user_scope_target(pid)
+        result = await run_script(client=client, workspace=None, user_file=path, supervisor=project.supervisor or client,
+                                  project=None, data_dir=config.data_dir, config_path=config.source_path, uninstall=True)
+        if not result.ok or read_status(None, client, file=path).registered:
+            raise BridgeError("registration_failed", f"卸载未完成：{result.output[-800:]}")
+        return f"/projects/{pid}", "success", f"已从用户级配置 {path} 删除 agent-bridge（已备份，其他 MCP Server 未改动）。"
+
     async def project_delete(self, request: Request, form: FormData) -> tuple[str | None, str, str]:
         pid = svc.check_project_id(request.path_params["project_id"])
         config = self._config()
@@ -604,6 +642,8 @@ class ManagerApp:
             Route("/projects/{project_id}", a(self.project_update), methods=["POST"]),
             Route("/projects/{project_id}/register", a(self.project_register), methods=["POST"]),
             Route("/projects/{project_id}/unregister", a(self.project_unregister), methods=["POST"]),
+            Route("/projects/{project_id}/register-user", a(self.project_register_user), methods=["POST"]),
+            Route("/projects/{project_id}/unregister-user", a(self.project_unregister_user), methods=["POST"]),
             Route("/projects/{project_id}/delete", a(self.project_delete), methods=["POST"]),
             Route("/tasks", self.tasks),
             Route("/tasks/{task_id}", self.task_detail),

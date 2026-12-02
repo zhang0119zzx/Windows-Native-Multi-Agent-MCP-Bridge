@@ -19,7 +19,7 @@ from typing import Any, Literal
 from .. import __version__
 from ..adapters.base import BaseAgentAdapter, RunRequest
 from ..adapters.registry import AgentRegistry
-from ..config import PERMISSION_PROFILES, BridgeConfig
+from ..config import PERMISSION_PROFILES, BridgeConfig, ProjectConfig
 from ..errors import BridgeError
 from ..events.recorder import TaskEventRecorder, read_raw_log
 from ..models import AgentEvent, FailureKind, RunOutcome, TaskRecord, TaskSpec, TaskStatus, iso, utcnow
@@ -90,7 +90,10 @@ class TaskManager:
         supervisor: str | None,
         instance_id: str | None = None,
         project: str | None = None,
+        project_from_repository: bool = False,
     ) -> None:
+        if project and project_from_repository:
+            raise BridgeError("config_error", "--project and --project-from-repository are mutually exclusive")
         self.config = config
         self.storage = storage
         self.registry = registry
@@ -98,6 +101,9 @@ class TaskManager:
         #: --project <id>: this bridge serves one configured project and enforces its worker list
         self.project_id = project
         self.project = config.projects.get(project) if project else None
+        #: --project-from-repository (user-level registrations): each task's repository selects the
+        #: project; repositories that are not a project of this supervisor are refused
+        self.project_from_repository = project_from_repository
         self.instance_id = instance_id or f"inst_{secrets.token_hex(6)}"
         self.worktrees = WorktreeManager(config.worktrees_path)
         self.sessions = SessionManager(storage, registry)
@@ -112,7 +118,8 @@ class TaskManager:
     async def start(self) -> list[str]:
         self.storage.register_instance(
             self.instance_id, os.getpid(), process_create_time(os.getpid()), self.supervisor,
-            project=self.project_id, config_path=self.config.source_path, config_digest=self.config.config_digest,
+            project="@repository" if self.project_from_repository else self.project_id,
+            config_path=self.config.source_path, config_digest=self.config.config_digest,
         )
         self._refresh_worker_context()
         recovered = self.recover_orphans()
@@ -163,7 +170,7 @@ class TaskManager:
         return self.worker_context
 
     # ------------------------------------------------------------------ guards
-    def _guard_dispatch(self, agent_id: str) -> None:
+    def _guard_dispatch(self, agent_id: str, repository: str | None = None) -> None:
         ctx = self._refresh_worker_context()
         if ctx.is_worker and not self.config.security.allow_recursive_dispatch:
             raise BridgeError(
@@ -176,37 +183,70 @@ class TaskManager:
                 "self_dispatch_forbidden",
                 f"agent {agent_id!r} is the supervisor of this bridge and cannot receive tasks from itself",
             )
-        self._guard_project(agent_id)
+        self._guard_project(agent_id, repository)
 
-    def _guard_project(self, agent_id: str) -> None:
-        if not self.project_id:
+    def project_for_repository(self, toplevel: str | None) -> tuple[str | None, ProjectConfig | None]:
+        """The configured project whose root IS this repository top level (exact match, case-insensitive)."""
+        if not toplevel:
+            return None, None
+        try:
+            target = os.path.normcase(str(Path(toplevel).resolve()))
+        except OSError:
+            return None, None
+        for pid, project in self.config.projects.items():
+            try:
+                if os.path.normcase(str(Path(project.path).resolve())) == target:
+                    return pid, project
+            except OSError:
+                continue
+        return None, None
+
+    def _project_scope(self, repository: str | None) -> tuple[bool, str | None, ProjectConfig | None]:
+        """(restricted?, project id, project) for a task in ``repository``."""
+        if self.project_from_repository:
+            pid, project = self.project_for_repository(repository)
+            return True, pid, project
+        return bool(self.project_id), self.project_id, self.project
+
+    def _guard_project(self, agent_id: str, repository: str | None = None) -> None:
+        restricted, pid, project = self._project_scope(repository)
+        if not restricted:
             return
-        if self.project is None:
+        if project is None:
+            if self.project_from_repository:
+                raise BridgeError(
+                    "project_not_configured",
+                    f"repository {repository!r} is not a project configured in AgentBridge Manager. This server comes "
+                    "from a user-level registration (--project-from-repository) and only dispatches in configured "
+                    f"projects whose supervisor is {self.supervisor!r}. Add the repository in AgentBridge Manager (Projects).",
+                )
             raise BridgeError(
                 "project_not_configured",
-                f"this AgentBridge server was started with --project {self.project_id!r}, but "
-                f"[projects.{self.project_id}] is not in {self.config.source_path or 'the configuration'}. "
+                f"this AgentBridge server was started with --project {pid!r}, but "
+                f"[projects.{pid}] is not in {self.config.source_path or 'the configuration'}. "
                 "Fix or remove this MCP registration in AgentBridge Manager (Projects).",
             )
-        if self.project.supervisor and self.project.supervisor != self.supervisor:
+        # A user-level registration serves many projects, so each one must name this supervisor explicitly.
+        if (project.supervisor or self.project_from_repository) and project.supervisor != self.supervisor:
             raise BridgeError(
                 "supervisor_mismatch",
-                f"project {self.project_id!r} is configured with supervisor {self.project.supervisor!r}, but this "
-                f"server was started as {self.supervisor!r} (a stale registration?). Update or remove it in "
-                "AgentBridge Manager (Projects).",
+                f"project {pid!r} is configured with supervisor {project.supervisor!r}, but this "
+                f"server was started as {self.supervisor!r} (a stale or user-level registration?). Choose the "
+                "supervisor in AgentBridge Manager (Projects).",
             )
-        if agent_id not in self.project.workers:
+        if agent_id not in project.workers:
             raise BridgeError(
                 "worker_not_allowed",
-                f"agent {agent_id!r} is not a worker of project {self.project_id!r} "
-                f"(workers: {self.project.workers}). Change the project's workers in AgentBridge Manager, "
+                f"agent {agent_id!r} is not a worker of project {pid!r} "
+                f"(workers: {project.workers}). Change the project's workers in AgentBridge Manager, "
                 "then restart this MCP server.",
             )
 
-    def default_profile(self) -> str:
+    def default_profile(self, repository: str | None = None) -> str:
         """Profile used when a task does not name one: project default, then the global default."""
-        if self.project and self.project.default_permission_profile:
-            return self.project.default_permission_profile
+        _, _, project = self._project_scope(repository)
+        if project and project.default_permission_profile:
+            return project.default_permission_profile
         return self.config.security.default_permission_profile
 
     def _agent_sem(self, agent_id: str) -> asyncio.Semaphore:
@@ -258,15 +298,22 @@ class TaskManager:
         attempt: int = 1,
         pinned_base_commit: str | None = None,
     ) -> dict[str, Any]:
-        self._guard_dispatch(spec.agent)
+        info = None
+        project_repo: str | None = None
+        if self.project_from_repository:
+            # Match the project on git's top level, not on the given path: a nested repository or a
+            # .git file inside a project must not inherit that project's workers.
+            info = await self.worktrees.inspect_repository(spec.repository)
+            project_repo = str(info.toplevel)
+        self._guard_dispatch(spec.agent, project_repo)
         adapter = self.registry.adapter_for_dispatch(spec.agent)
-        profile = validate_profile(spec.permission_profile or self.default_profile())
+        profile = validate_profile(spec.permission_profile or self.default_profile(project_repo))
         self._validate_agent_args(adapter, profile, spec.model)
         timeout = self._timeout(spec.timeout_seconds)
         allowed = validate_allowed_paths(spec.allowed_paths)
         self._check_queue()
 
-        info = await self.worktrees.inspect_repository(spec.repository)
+        info = info or await self.worktrees.inspect_repository(spec.repository)
         self._check_repository_root(info.toplevel)
         base_commit = pinned_base_commit or await self.worktrees.resolve_commit(info.toplevel, spec.base_ref)
         warnings: list[str] = []
@@ -317,6 +364,8 @@ class TaskManager:
         self.storage.add_event(record.task_id, record.agent, "task.created", {
             "title": record.title, "kind": record.kind, "permission_profile": record.permission_profile,
             "workspace_mode": record.workspace_mode, "parent_task_id": record.parent_task_id,
+            # what was enforced when the task was accepted; get_task_result shows this, not the current config
+            "enforcement": adapter.describe_enforcement(record.permission_profile),
         })
         self._tasks[record.task_id] = asyncio.create_task(self._run(record.task_id, adapter), name=record.task_id)
         return {
@@ -341,7 +390,8 @@ class TaskManager:
             except BridgeError as exc:
                 results.append({"index": index, "ok": False, "agent": spec.agent, "title": spec.title, "error": {"code": exc.code, "message": exc.message}})
         warnings: list[str] = []
-        writers = [(i, s) for i, s in enumerate(specs) if is_write_profile(s.permission_profile or self.default_profile())]
+        writers = [(i, s) for i, s in enumerate(specs)
+                   if is_write_profile(s.permission_profile or self.default_profile(s.repository))]
         for a in range(len(writers)):
             for b in range(a + 1, len(writers)):
                 (ia, sa), (ib, sb) = writers[a], writers[b]
@@ -621,8 +671,13 @@ class TaskManager:
             except BridgeError:
                 pass
         violations = path_violations([c["path"] for c in r.changed_files], r.allowed_paths)
-        entry = self.registry.entries.get(r.agent)
-        enforcement = entry.adapter.describe_enforcement(r.permission_profile) if entry and entry.adapter else {}
+        created, _ = self.storage.get_events(task_id, limit=1, event_types=["task.created"])
+        enforcement = created[0]["payload"].get("enforcement") if created else None
+        if not isinstance(enforcement, dict):  # tasks created before v0.2.0
+            entry = self.registry.entries.get(r.agent)
+            enforcement = entry.adapter.describe_enforcement(r.permission_profile) if entry and entry.adapter else {}
+            if enforcement:
+                enforcement = {**enforcement, "source": "computed from the current configuration (not recorded at dispatch)"}
         _, denials = self.storage.get_events(task_id, limit=1, event_types=["agent.permission_required"])
         write_task = is_write_profile(r.permission_profile)
         # Three different questions, never merged into one:
@@ -781,7 +836,8 @@ class TaskManager:
         if not prompt.strip():
             raise BridgeError("invalid_argument", "prompt must not be empty")
         record, adapter = self.sessions.resume_target(task_id)
-        self._guard_dispatch(record.agent)
+        self._guard_dispatch(record.agent, record.repository)  # record.repository is git's top level
+        self._check_repository_root(Path(record.repository))
         self._validate_agent_args(adapter, record.permission_profile, record.model)
         busy = [t.task_id for t in self.storage.workspace_users(record.workspace or "") if t.status in ACTIVE_STATES]
         if busy:
@@ -833,6 +889,9 @@ class TaskManager:
             workspace_mode=r.workspace_mode, allowed_paths=r.allowed_paths, acceptance_criteria=r.acceptance_criteria,
             timeout_seconds=r.timeout_seconds, permission_profile=r.permission_profile, model=r.model,
         )
+        # _new_task re-runs every dispatch check against THIS instance's current configuration
+        # (recursion/self-dispatch/project workers, enabled agent, permission args, repository roots).
+        # That the original task was allowed grants nothing (tests/integration/test_reexecution_guards.py).
         return await self._new_task(spec, kind="retry", parent_task_id=r.task_id, attempt=attempt, pinned_base_commit=r.base_commit)
 
     async def cleanup(self, task_id: str, force: bool, delete_branch: bool) -> dict[str, Any]:
@@ -860,13 +919,30 @@ class TaskManager:
 
     # ------------------------------------------------------------------ agents & health
     def _project_allows(self, agent_id: str) -> bool:
+        if self.project_from_repository:
+            # decided per task from its repository; at least one supervised project must list the agent
+            return any(agent_id in p.workers for p in self._supervised_projects().values())
         try:
             self._guard_project(agent_id)
             return True
         except BridgeError:
             return False
 
+    def _supervised_projects(self) -> dict[str, ProjectConfig]:
+        return {pid: p for pid, p in self.config.projects.items() if p.supervisor == self.supervisor}
+
     def project_info(self) -> dict[str, Any] | None:
+        if self.project_from_repository:
+            return {
+                "mode": "from_repository",
+                "note": "user-level registration: each task's repository selects the project; only these projects "
+                        "(supervisor = this server) accept tasks, and only for their workers",
+                "projects": [
+                    {"id": pid, "name": p.display_name, "path": p.path, "workers": list(p.workers),
+                     "default_permission_profile": p.default_permission_profile or self.config.security.default_permission_profile}
+                    for pid, p in self._supervised_projects().items()
+                ],
+            }
         if not self.project_id:
             return None
         if self.project is None:
@@ -909,11 +985,15 @@ class TaskManager:
                 item["permission_profiles"] = profiles
             agents.append(item)
         result: dict[str, Any] = {"supervisor": self.supervisor, "agents": agents, "default_permission_profile": self.default_profile()}
-        if self.project_id:
+        if self.project_id or self.project_from_repository:
             result["project"] = self.project_info()
         return result
 
     def project_warnings(self) -> list[str]:
+        if self.project_from_repository:
+            if not self._supervised_projects():
+                return [f"no project in [projects] has supervisor {self.supervisor!r}; every dispatch is refused"]
+            return []
         if not self.project_id:
             return []
         if self.project is None:

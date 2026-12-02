@@ -83,7 +83,7 @@ workers = ["kiro", "antigravity"]         # 该项目的 MCP Server 只能派发
 default_permission_profile = "workspace_write"   # 可省略 = [security].default_permission_profile
 ```
 
-只有以 `--project <id>` 启动的 MCP Server 才执行这些约束（Manager 注册时会加上），见 [manager.md §2](manager.md#项目配置如何生效)。引用未配置的 Agent 不会导致配置加载失败，但在 `health_check` 与 Manager 中给出警告，派发时被拒绝。
+只有以 `--project <id>` 启动的 MCP Server（Manager 项目级注册）或 `--project-from-repository` 启动的 MCP Server（Manager 用户级注册：每个任务按仓库的 git 根目录精确匹配项目，项目必须把 Supervisor 设为该 Server 的 `--supervisor`）才执行这些约束，见 [manager.md §2](manager.md#项目约束如何执行)。引用未配置的 Agent 不会导致配置加载失败，但在 `health_check` 与 Manager 中给出警告，派发时被拒绝。
 
 ## `[manager]`（v0.2.0）
 

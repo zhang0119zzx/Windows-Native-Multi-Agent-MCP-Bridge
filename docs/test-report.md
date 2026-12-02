@@ -1,5 +1,36 @@
 # 测试报告
 
+## v0.2.0 最终验收（冻结前的检查与修正）
+
+运行：2026-12-02。Mock 测试 **172 passed**。
+
+### 修正
+
+| 项 | 检查结果 | 修正与测试 |
+| --- | --- | --- |
+| retry / resume / send_message 的权限 | 未发现绕过：retry 经 `_new_task`，resume/send_message 经 `_guard_dispatch` 与 `_validate_agent_args`，都按当前配置检查 | 新增 `test_reexecution_guards.py`：Worker 被移出项目、Agent 被禁用、Antigravity 开关关闭后，retry / resume / send_message / dispatch_batch 都被拒绝。独立审查发现 resume 未检查 `allowed_repository_roots`，已补上并测试 |
+| Antigravity `allow_unsandboxed_exec` 门控 | 手动 `permission_args.restricted_exec` 会跳过开关 | 门控对所有档位生效：restricted_exec 一律检查；任何档位的 `permission_args` / `extra_args` 中的命令允许规则（JSON 解码后检查，`\u` 转义同样识别）、`always-proceed`、无法读取/解析或相对路径的 `--settings` 都被拒绝；agy 自己的设置文件含命令规则时也拒绝。`describe_enforcement` 与实际行为一致，任务派发时记录约束。`test_antigravity_gate.py`（17 项） |
+| Antigravity App/IDE 用户级注册 | 原先没有 | `--project-from-repository`（按 git 根目录精确匹配项目，嵌套仓库与 `.git` 文件被拒绝）；脚本 `-ByRepository`、写入链接目标、只跟随符号链接；Manager 需勾选确认；旧位置残留条目提示 |
+| 快捷方式 | | 绝对路径 + 固定 `-Config`；从 `C:\Windows` 启动验证，Manager 显示真实配置路径 |
+
+### 真实测试（最终代码）
+
+| 测试 | 结果 | 证据 |
+| --- | --- | --- |
+| `test_real_agents.py`：Codex、Kiro、Antigravity 全部 16 项（health、read_only、write + resume、cancel、restricted_exec、并行隔离） | ✅ 16 passed（门控最后一轮修改之前的代码） | `D:\AgentBridge-E2E\logs\regression-v0.2.0-final.log` |
+| 门控最后一轮修改之后重跑：Antigravity 全部 5 项；Kiro + Antigravity restricted_exec；三个 Manager 真实测试 | ✅ 5 passed；5 passed（Codex 的 Adapter 与这轮修改无关，未重跑） | `regression-v0.2.0-final-antigravity.log`、`regression-v0.2.0-final-rerun.log` |
+| Antigravity CLI 作为 Supervisor：Manager 注册后，真实 agy 会话调用 `list_agents → dispatch_task(codex) → dispatch_task(kiro) → wait_tasks → get_task_result` | ✅ 回答 `PROJECT=project WORKERS=kiro CODEX=worker_not_allowed KIRO=succeeded`；数据库中只有 kiro 任务，摘要 `AB_SUPERVISOR_OK` | `D:\AgentBridge-E2E\manager-e2e\agy-supervisor-*\evidence.json` |
+| 用户级注册（真实 `~/.gemini/config/mcp_config.json`，经 Manager 勾选确认写入；项目中没有项目级文件）+ 真实 agy 会话 | ✅ `MODE=from_repository PROJECTS=ide-verify CODEX=worker_not_allowed STRANGER=project_not_configured`；链接未被替换；有备份 | `D:\AgentBridge-E2E\logs\agy-user-level-check.json` |
+| 用户级注册命令的真实 MCP 启动（临时文件，免额度） | ✅ | `D:\AgentBridge-E2E\manager-e2e\user-level-*\evidence.json` |
+| Manager → 注册 → Antigravity restricted_exec 关闭/开启/关闭 | ✅ | `D:\AgentBridge-E2E\manager-e2e\evidence-*.json` |
+| Manager 操作真实 `agents.toml`：禁用并重新启用 antigravity、以相同值保存默认权限 | ✅ 中间状态确实写入真实文件；最终文件与操作前**逐字节相同**，注释保留，每次写入前有备份；`allow_unsandboxed_exec` 仍未设置（默认关闭） | `D:\AgentBridge-E2E\logs\agents.toml.before-v0.2.0-final` |
+| 演示 worktree：先保存记录、Outcome、完整 Diff 与测试结果，再清理 | ✅ 4 个（均为本次测试/演示任务），测试 4/4、1/1、1/1、1/1 通过 | [evidence/manager-demo-worktrees-2026-12-02.md](evidence/manager-demo-worktrees-2026-12-02.md) |
+| Antigravity IDE 图形界面 | ⏳ 未验证：需要用户手动发送测试指令（manager.md §2） | |
+
+观察：agy 1.5.22 在同一工作区同时存在项目级与用户级 `agent-bridge` 时使用用户级那一项（两者对该项目的约束相同）。
+
+独立审查（semantic_reviewer）结论 NEEDS_CHANGES，12 项发现已全部处理：嵌套仓库绕过、JSON 转义、agy 设置文件、相对 settings 路径、resume 仓库范围、旧位置残留、硬链接、`list_agents` 显示、快捷方式相对路径、示例脚本说明已修正；用户级卸载使用确认对话框（不要求勾选），agy Worker 读取用户级文件的影响已在界面说明。
+
 ## v0.2.0（AgentBridge Manager、项目约束、Antigravity 无沙箱执行开关）
 
 运行：2026-12-02　环境同下（Windows 10 Pro 21H2 19044.3086，Python 3.12.3，pwsh 7.5.3 与 Windows PowerShell 5.1）
@@ -33,8 +64,7 @@
 
 ### 未验证 / 限制
 
-- Antigravity CLI 作为 Supervisor 的项目级注册：脚本往返测试通过，但没有用真实 agy 会话加载（`agy mcp list` 不显示项目级文件）。
-- Antigravity App / IDE：Manager 只做项目级注册，不涉及其用户级配置。
+- Antigravity IDE 图形界面中的调用：需要用户按 manager.md §2 手动验证（agy CLI 已用同一份注册真实验证）。
 - 运行中的 MCP Server 不热加载配置；Manager 只能提示需要重启。
 - 截图：`docs/screenshots/`（demo 配置副本 + 真实数据目录，Edge headless，`scripts\capture-manager-screenshots.ps1`）。
 

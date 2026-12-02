@@ -11,7 +11,8 @@
 | Antigravity `restricted_exec` 返回 `[capability_not_supported]` | agy 的终端沙箱需要 Windows 11 24H2。在此之前的系统上，允许的命令会在没有隔离的情况下运行，所以默认拒绝。确实需要时在 Manager「权限」页开启（或设置 `[agents.antigravity.options] allow_unsandboxed_exec = true`），然后重启 MCP Server |
 | `[worker_not_allowed]` | 该 MCP Server 以 `--project` 启动，目标 Agent 不在项目的 Worker 列表中。在 Manager 项目页勾选它，再重启 MCP Server |
 | `[supervisor_mismatch]` | 项目的 Supervisor 已改为另一个 Agent，而这个 Server 来自旧 Supervisor 的注册。在 Manager 项目页卸载旧注册，或改回 Supervisor |
-| `[project_not_configured]` | 注册参数中的 `--project <id>` 在配置中不存在（项目被删除或配置文件不同）。在 Manager 中重新添加项目并「更新 MCP 注册」，或卸载该注册 |
+| `[project_not_configured]` | 注册参数中的 `--project <id>` 在配置中不存在（项目被删除或配置文件不同）；或者用户级注册（`--project-from-repository`）下，任务仓库的 git 根目录不是已配置的项目。在 Manager 中添加项目并「更新 MCP 注册」，或卸载该注册 |
+| Antigravity 任务报 `agy settings file(s) ... contain command allow rules` | 没有 agy 沙箱且未允许无沙箱执行时，agy 自己的设置文件（`~/.gemini/antigravity-cli/settings.json`、`~/.gemini/settings.json`、仓库中的 `.agents/settings.json`、`.gemini/settings.json`）里不能有 `command(...)` / `unsandboxed(...)` 允许规则。删除这些规则，或在 Manager「权限」页开启无沙箱执行 |
 | Manager 保存后行为没变 | 运行中的 MCP Server 不热加载配置。总览页会标出"使用旧配置，需重启"的实例；在 MCP Client 中重新连接 agent-bridge |
 | Manager 打不开 / 端口被占用 | 用 `scripts\start-manager.ps1 -Port 8800` 换端口，或在设置页修改 `[manager].port`。Manager 只接受 `127.0.0.1` / `localhost` 访问 |
 | Kiro `restricted_exec` 中命令"not recognized" | Kiro Windows 沙箱只允许读取工作区和授权目录。默认会授权 PATH 上常见工具链的安装目录；其他工具在 `[agents.kiro.options] exec_read_paths` 中加入其安装目录（只读） |
