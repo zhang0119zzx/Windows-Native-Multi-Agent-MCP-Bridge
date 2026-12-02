@@ -64,7 +64,7 @@ scripts\doctor.ps1 -McpTest                                                     
 | --- | --- |
 | `read_only`（默认） | 分析、审查。Worker 不能修改文件，也不能运行命令（Codex 可在只读沙箱中运行命令） |
 | `workspace_write` | 在 worktree 中修改代码 |
-| `restricted_exec` | 修改代码，并运行白名单内的构建/测试命令。只在有沙箱时可用 |
+| `restricted_exec` | 修改代码，并运行构建/测试命令。限制方式因 Agent 而异：Codex 用自己的 Windows 沙箱（没有命令白名单）；Kiro 用命令白名单加 `--sandbox`（沙箱只约束 shell 命令）；Antigravity 用命令白名单，Windows 10 上没有沙箱，默认拒绝，可显式开启 `allow_unsandboxed_exec`。白名单中的 `python`、`node` 等解释器可以执行任意代码，白名单本身不是安全边界 |
 | `custom` | 你在配置中显式指定的参数。全权限参数默认被拒绝 |
 
 `allowed_paths` 是给 Worker 的指令加事后 Diff 审计，不是强制访问控制。每个任务实际受到的约束列在 `get_task_result.enforcement` 中。每个 Agent 在各档位下的具体行为见[兼容性矩阵 §4](docs/agent-compatibility.md)。

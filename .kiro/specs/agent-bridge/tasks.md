@@ -38,6 +38,14 @@
 - [~] 1.24 Antigravity App / IDE 作为 Supervisor：配置文件已支持，未在 GUI 中实际调用（不使用 GUI 自动化）
 - [-] 1.25 运行中追加指令：三个 Headless 接口都不支持，明确返回 `capability_not_supported`（Phase 2）
 
+## v0.1.0 收尾（2026-12-02）
+
+- [x] 第三个本地 Checkpoint `ef078d5`（未 Push）
+- [~] Codex Worker 回归（最新代码）：health、cancel 通过；read_only、write/resume、restricted_exec 因 ChatGPT 额度耗尽未完成，不计为通过（test-report §2.1）
+- [x] 权限描述再次独立审查：代码行为一致，文档 9 处不准确或夸大已修改（test-report §2.1）
+- [x] 本地标签 `v0.1.0`
+- 下一阶段：`.kiro/specs/agentbridge-manager/`（v0.2.0）
+
 ## 已知未解决问题
 
 - [ ] Antigravity restricted_exec 在 Windows 10 上没有操作系统隔离（需要 Windows 11 24H2）

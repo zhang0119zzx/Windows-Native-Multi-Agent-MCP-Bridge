@@ -44,13 +44,39 @@ Mock 测试与真实 Agent 测试分开统计。Mock 测试只证明 AgentBridge
 | `test_real_write_then_resume`（worktree 中建文件，resume 同会话追加） | ✅ | ✅ | ✅ |
 | `test_real_cancel_kills_process_tree`（断言 Worker 主进程已终止；子孙进程靠 Job Object 终止，Job Object 本身有真实进程树测试，Codex 在 T3 中逐个核对了 8 个进程） | ✅ | ✅ | ✅ |
 | `test_real_restricted_exec_runs_tests_within_limits` | ✅（`node` 测试通过，写 worktree 以外失败） | ✅（`python -m unittest` 通过，`whoami` 被拒，写 worktree 以外失败） | ✅（仅在显式开启 `allow_unsandboxed_exec` 后；测试通过，`whoami` 被拒，任务判为 `permission_denied`） |
-
-注意：`whoami` 被拒只说明命令白名单拦住了误用的命令。白名单中的 `python`、`node` 可以执行任意代码，例如 `python -c "..."`。真正限制 Worker 的是操作系统沙箱：Kiro 和 Codex 有，开启 `allow_unsandboxed_exec` 的 Antigravity 没有。
 | `test_real_parallel_write_isolation` | ✅（codex + antigravity） | ✅（kiro + antigravity） | 同左 |
+
+注意：`whoami` 被拒只说明命令白名单拦住了误用的命令。白名单中的 `python`、`node` 可以执行任意代码，例如 `python -c "..."`。真正限制命令的是操作系统沙箱：Codex 有；Kiro 有，但只约束 shell 命令，内置文件工具由生成的配置约束；开启 `allow_unsandboxed_exec` 的 Antigravity 没有。
 
 **最终代码上的回归**：Kiro + Antigravity 的 11 个测试全部通过。同一轮中 Codex 测试因 ChatGPT 账户额度耗尽（至 10:35）而失败，`quota_exceeded` 被正确识别。Codex 在最终代码上的证据来自 restricted_exec 测试、T7、T10–T12 中的 Codex Worker 任务和 Codex Supervisor 运行。Codex 的 read_only / resume / cancel 测试是在之前的代码上通过的；之后 Codex Adapter 只改了输出声明记录与可执行文件选择。
 
 另一次回归运行中出现了 4 个 Kiro 失败，原因是 Shell 中残留的环境变量 `AGENT_BRIDGE_REAL_SUPERVISOR=kiro`，导致自派发被拒绝（防护按设计工作）。已把独立项目测试的变量改名为 `AGENT_BRIDGE_REAL_PROJECT_SUPERVISOR`，之后重跑全部通过。
+
+**v0.1.0 收尾时的 Codex 回归（Checkpoint 3 `ef078d5`，2026-12-02 08:17）：未通过（未完成）。**
+
+| 测试 | 结果 |
+| --- | --- |
+| `test_real_health[codex]` | ✅ |
+| `test_real_cancel_kills_process_tree[codex]` | ✅ |
+| `test_real_read_only_answer[codex]` | ❌ `quota_exceeded`："You've hit your usage limit … try again at 10:35 AM" |
+| `test_real_write_then_resume[codex]` | ❌ 同上 |
+| `test_real_restricted_exec_runs_tests_within_limits[codex]` | ❌ 同上 |
+
+额度错误被正确识别为 `quota_exceeded`（Bridge 行为正确），但这三项没有证明 Codex 在最新代码上可用，因此不计为通过。日志：`D:\AgentBridge-E2E\logs\codex-regression-v0.1.0.log`。
+
+### 权限描述的再次独立审查（2026-12-02）
+
+由 Antigravity Worker 以 `read_only` 在本仓库独立核对（任务 `task_20261202132632_a9dfc116`，完整报告 `D:\AgentBridge-E2E\logs\permission-review-2026-12-02.md`）。代码中的权限行为与之前的修复一致；审查发现文档仍有 9 处不准确或夸大，已全部修改：
+
+| 位置 | 问题 | 修改 |
+| --- | --- | --- |
+| README 权限档位 `restricted_exec` | 写成"运行白名单内的命令、只在有沙箱时可用"。Codex 没有命令白名单；Kiro / Antigravity 可通过选项在无沙箱时运行 | 按 Agent 分别说明，并注明白名单不是安全边界 |
+| AGENTS.md | 说可用档位见 `capabilities.notes` | 改为 `list_agents` 的 `permission_profiles` |
+| 兼容性矩阵 §4 Kiro workspace_write | 没说明 worktree 以外的写入没有 deny 规则 | 补充：生成的配置只允许 `./**`，用户自己的 `permissions.yaml` 允许的路径仍可写 |
+| 兼容性矩阵 §4 Kiro restricted_exec、本报告的"注意" | 没说明 Kiro 沙箱只约束 shell 命令 | 补充：内置文件工具不在沙箱内 |
+| 兼容性矩阵"全权限参数会被拒绝" | 忽略了 `allow_dangerous_flags = true` | 补充该例外 |
+| configuration.md Antigravity restricted_exec | `--settings` 中每项白名单同时生成 `unsandboxed(regex:…)` 允许规则 | 写明 |
+| configuration.md、本报告 §2.4 Kiro deny 规则 | 写成"deny 覆盖用户的 allow"，没说明范围 | 列出被覆盖的能力，并说明文件写入例外 |
 
 ### 2.2 Supervisor 测试
 
@@ -76,7 +102,7 @@ Mock 测试与真实 Agent 测试分开统计。Mock 测试只证明 AgentBridge
 | 问题 | 发现方式 | 修复 |
 | --- | --- | --- |
 | Antigravity 虚假成功 | T4 | 三层结论；`denied_actions`；"写任务无修改"警告；回放回归测试 |
-| Kiro `--trust-tools` 只增加信任，用户自己的 `permissions.yaml`（本机允许所有 shell）会被沿用 | 阅读本机配置与官方权限文档 | 改为生成 Kiro 配置，用 deny 规则覆盖用户的 allow；`includeMcpJson: false`。仓库中出现同名配置时拒绝运行 |
+| Kiro `--trust-tools` 只增加信任，用户自己的 `permissions.yaml`（本机允许所有 shell）会被沿用 | 阅读本机配置与官方权限文档 | 改为生成 Kiro 配置，用 deny 规则覆盖用户对 shell / MCP / subagent / power 的 allow（read_only 还包括 fs_write）；`includeMcpJson: false`。仓库中出现同名配置时拒绝运行。worktree 以外的文件写入没有 deny 规则（见兼容性矩阵 §4） |
 | Kiro 沙箱 `fsMode=block` 下命令找不到 Python/Node | restricted_exec 真实探测 | 自动为工具链目录生成只读规则 |
 | Codex `workspace-write` 可写 `%TEMP%` | restricted_exec 测试最初把"外部路径"放在 TEMP 下 | 文档与 `enforcement` 说明；测试改用用户主目录下的路径 |
 | Antigravity 在 Windows 10 上没有终端沙箱 | agy stderr：需要 Windows 11 24H2 | restricted_exec 默认拒绝，需要显式开启 |

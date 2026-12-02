@@ -52,10 +52,10 @@ Agent 版本：Codex CLI 0.171.0-alpha.13.2（桌面版内置）、kiro-cli 3.8.
 | 档位 | Codex | Kiro | Antigravity |
 | --- | --- | --- | --- |
 | `read_only` | ✅ `sandbox_mode=read-only` | ✅ 生成的 `agentbridge-read-only`：只有读工具，fs_write / shell / mcp / subagent 被 deny（deny 优先于用户自己的 allow 规则） | ✅ `--mode plan`；命令被拒绝 |
-| `workspace_write` | ✅ 沙箱写入限于 worktree 和 `%TEMP%`；命令在沙箱中运行，无网络 | ✅ `agentbridge-workspace-write`：允许写 `./**`；shell 被 deny；写 worktree 以外路径时需要审批，headless 中被拒绝（真实验证） | ✅ `--mode accept-edits`：允许编辑工作区文件；命令被拒绝 |
-| `restricted_exec` | ✅ 同沙箱（真实验证：`node` 测试通过；写 worktree 以外的用户目录被拒绝）。⚠️ 沙箱以独立 Windows 用户运行，看不到按用户安装的 Python | ✅ `agentbridge-restricted-exec` + `--sandbox`。命令白名单只放行构建/测试命令的开头（真实验证：`python -m unittest` 通过、`whoami` 被 deny）。⚠️ 白名单包含 `python *`、`node *` 等解释器，所以它只能拦住误用的命令，拦不住故意的：例如 `python -c "import os; os.system('whoami')"` 能运行任意程序。真正的限制来自操作系统沙箱：`fsMode=block`、网络 `default_blocked`，写 worktree 以外被拒绝（真实验证）。自动授予 PATH 上 python/node/git/dotnet 等安装目录的**只读**权限。⚠️ `node --test`（会启动子进程）在沙箱内 120 秒超时；直接运行测试文件可以 | ❌ 默认拒绝：agy 的终端沙箱需要 Windows 11 24H2。⚠️ 显式开启 `allow_unsandboxed_exec` 后：白名单命令可运行（`python -m unittest` 通过、`whoami` 被拒绝），但白名单中的解释器可以执行**任意代码**，并且**没有操作系统隔离**。也就是说，开启后等同于允许 Worker 以你的身份运行任意程序。agy 在一次拒绝后会结束本回合，Bridge 判为 `permission_denied` |
+| `workspace_write` | ✅ 沙箱写入限于 worktree 和 `%TEMP%`；命令在沙箱中运行，无网络 | ✅ `agentbridge-workspace-write`：允许写 `./**`；shell 被 deny。写 worktree 以外的路径：生成的配置**没有**对应的 deny 规则，Kiro 会请求审批，headless 中被拒绝（本机真实验证）；如果你自己的 `permissions.yaml` 允许写这些路径，则会被允许 | ✅ `--mode accept-edits`：允许编辑工作区文件；命令被拒绝 |
+| `restricted_exec` | ✅ 同沙箱（真实验证：`node` 测试通过；写 worktree 以外的用户目录被拒绝）。⚠️ 沙箱以独立 Windows 用户运行，看不到按用户安装的 Python | ✅ `agentbridge-restricted-exec` + `--sandbox`。命令白名单只放行构建/测试命令的开头（真实验证：`python -m unittest` 通过、`whoami` 被 deny）。⚠️ 白名单包含 `python *`、`node *` 等解释器，所以它只能拦住误用的命令，拦不住故意的：例如 `python -c "import os; os.system('whoami')"` 能运行任意程序。真正的限制来自操作系统沙箱，但它**只约束 shell 命令**：`fsMode=block`、网络 `default_blocked`，命令写 worktree 以外被拒绝（真实验证）。Kiro 内置的文件工具不在沙箱内，由生成的配置约束（允许 `./**`，其他路径同 workspace_write）。自动授予 PATH 上 python/node/git/dotnet 等安装目录的**只读**权限。⚠️ `node --test`（会启动子进程）在沙箱内 120 秒超时；直接运行测试文件可以 | ❌ 默认拒绝：agy 的终端沙箱需要 Windows 11 24H2。⚠️ 显式开启 `allow_unsandboxed_exec` 后：白名单命令可运行（`python -m unittest` 通过、`whoami` 被拒绝），但白名单中的解释器可以执行**任意代码**，并且**没有操作系统隔离**。也就是说，开启后等同于允许 Worker 以你的身份运行任意程序。agy 在一次拒绝后会结束本回合，Bridge 判为 `permission_denied` |
 
-不论哪个档位，都不使用全权限参数（`--dangerously-*`、`--trust-all-tools`、`--yolo`、`danger-full-access`、`always-proceed`）。配置中出现这些参数会被拒绝。
+不论哪个档位，AgentBridge 自己都不使用全权限参数（`--dangerously-*`、`--trust-all-tools`、`--yolo`、`danger-full-access`、`always-proceed`）。配置中出现这些参数时派发会被拒绝，除非你显式设置 `[security].allow_dangerous_flags = true`。
 
 ## 5. 联调记录
 

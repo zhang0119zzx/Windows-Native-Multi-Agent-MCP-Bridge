@@ -21,7 +21,7 @@
 - `prompt`：背景、要做什么、接口约定（例如前后端 API Contract）、不要做什么。只给完成该任务所需的上下文，不要整段复制主会话。
 - `allowed_paths`：允许修改的目录或文件。并行任务之间不要重叠（Bridge 会对重叠给出警告）。
 - `acceptance_criteria`：可检查的验收标准（要运行的测试、预期行为）。
-- `permission_profile`：分析/审查用 `read_only`；改代码用 `workspace_write`；需要 Worker 自己运行构建/测试命令时用 `restricted_exec`（不是每个 Agent 都支持，见 `list_agents` 中的 `capabilities.notes`，不支持时派发会返回 `capability_not_supported`）。`workspace_write` 下 Worker 通常不能运行测试，需要你自己运行。
+- `permission_profile`：分析/审查用 `read_only`；改代码用 `workspace_write`；需要 Worker 自己运行构建/测试命令时用 `restricted_exec`（不是每个 Agent 都支持：`list_agents` 中每个 Agent 的 `permission_profiles` 列出当前可用的档位，不支持时派发会返回 `capability_not_supported`）。`workspace_write` 下 Worker 通常不能运行测试，需要你自己运行。
 - `timeout_seconds`：按任务规模设定。
 
 ## 执行中

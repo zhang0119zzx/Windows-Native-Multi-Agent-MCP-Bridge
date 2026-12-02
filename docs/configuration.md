@@ -55,9 +55,9 @@ Agent ID 规则：1–32 个字符，`a-z 0-9 - _`。
 | --- | --- | --- | --- |
 | read_only | `-c sandbox_mode=read-only -c approval_policy=never` | `--agent agentbridge-read-only --trust-tools=` | `--mode plan` |
 | workspace_write | `-c sandbox_mode=workspace-write -c approval_policy=never` | `--agent agentbridge-workspace-write --trust-tools=` | `--mode accept-edits` |
-| restricted_exec | 同 workspace_write | `--agent agentbridge-restricted-exec --trust-tools= --sandbox` | `--mode accept-edits --sandbox --settings <命令白名单>`（需要终端沙箱或 `allow_unsandboxed_exec`） |
+| restricted_exec | 同 workspace_write | `--agent agentbridge-restricted-exec --trust-tools= --sandbox` | `--mode accept-edits --sandbox --settings <允许规则>`（需要终端沙箱或 `allow_unsandboxed_exec`）。白名单中的每一项写成两条允许规则：`command(regex:…)` 与 `unsandboxed(regex:…)`，后者允许该命令在沙箱外运行 |
 
-Kiro 的 `agentbridge-*` 配置由 AgentBridge 在首次使用时写入 `~/.kiro/agents/`（设置了 `KIRO_HOME` 时写入 `$KIRO_HOME/agents/`），内容变化时才重写。卸载时由 `scripts\uninstall.ps1` 删除。这些配置用 deny 规则覆盖你自己 `permissions.yaml` 中的 allow 规则，并设置 `includeMcpJson: false`。如果仓库中出现同名的 `.kiro/agents/agentbridge-*.json`，任务会被拒绝（`[unsafe_workspace]`），因为工作区配置会覆盖全局配置。Kiro IDE 的自定义 Agent 列表中也会显示这些配置。
+Kiro 的 `agentbridge-*` 配置由 AgentBridge 在首次使用时写入 `~/.kiro/agents/`（设置了 `KIRO_HOME` 时写入 `$KIRO_HOME/agents/`），内容变化时才重写。卸载时由 `scripts\uninstall.ps1` 删除。这些配置用 deny 规则覆盖你自己 `permissions.yaml` 中对 shell（restricted_exec 中为白名单以外的命令）、MCP、subagent、power 的 allow 规则（read_only 还包括 fs_write），并设置 `includeMcpJson: false`。注意：workspace_write 与 restricted_exec 只允许写 `./**`，但**没有**为其他路径写 deny 规则；如果你的 `permissions.yaml` 允许写其他路径，Worker 也可以写。如果仓库中出现同名的 `.kiro/agents/agentbridge-*.json`，任务会被拒绝（`[unsafe_workspace]`），因为工作区配置会覆盖全局配置。Kiro IDE 的自定义 Agent 列表中也会显示这些配置。
 
 ## `[workspace]`
 
