@@ -1,0 +1,150 @@
+"""Pydantic data models shared by the scheduler, adapters, storage and MCP tools."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from enum import StrEnum
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(dt: datetime | None) -> str | None:
+    return dt.isoformat(timespec="seconds") if dt else None
+
+
+class TaskStatus(StrEnum):
+    QUEUED = "queued"
+    STARTING = "starting"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    TIMED_OUT = "timed_out"
+    CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
+
+
+class FailureKind(StrEnum):
+    CLI_NOT_FOUND = "cli_not_found"
+    AUTH_REQUIRED = "auth_required"
+    QUOTA_EXCEEDED = "quota_exceeded"
+    PERMISSION_DENIED = "permission_denied"
+    AGENT_ERROR = "agent_error"
+    PROCESS_ERROR = "process_error"
+    TIMEOUT = "timeout"
+    CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"
+    WORKSPACE_ERROR = "workspace_error"
+    CONFIG_ERROR = "config_error"
+    CAPABILITY_NOT_SUPPORTED = "capability_not_supported"
+    UNKNOWN = "unknown"
+
+
+WorkspaceMode = Literal["worktree", "shared"]
+
+
+class TaskSpec(BaseModel):
+    """Input of dispatch_task / one item of dispatch_batch."""
+
+    agent: str = Field(description="Agent ID from list_agents")
+    title: str = Field(min_length=1, max_length=200)
+    prompt: str = Field(min_length=1, max_length=100_000)
+    repository: str = Field(description="Absolute path of a local Git repository")
+    base_ref: str = Field("HEAD", max_length=200)
+    workspace_mode: WorkspaceMode = "worktree"
+    allowed_paths: list[str] = Field(default_factory=list, max_length=200)
+    acceptance_criteria: list[str] = Field(default_factory=list, max_length=100)
+    timeout_seconds: int | None = Field(None, ge=1)
+    permission_profile: str | None = None
+    model: str | None = Field(None, max_length=200)
+
+
+class AgentCapabilities(BaseModel):
+    non_interactive: bool = True
+    structured_output: bool = True
+    session_resume: bool = False
+    cancel: bool = True
+    send_message: bool = False
+    verified_on_this_machine: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
+class AgentHealth(BaseModel):
+    agent: str
+    adapter: str
+    enabled: bool
+    status: Literal["ok", "disabled", "not_installed", "auth_required", "config_error", "error"]
+    available: bool
+    executable: str | None = None
+    entry_type: str | None = None
+    version: str | None = None
+    authenticated: bool | None = None
+    detail: str | None = None
+    checked_at: str | None = None
+
+
+class AgentEvent(BaseModel):
+    event_type: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class RunOutcome(BaseModel):
+    """What an adapter concluded about one worker run (before bridge-side verification)."""
+
+    agent_status: Literal["success", "error", "cancelled", "interrupted", "unknown"]
+    session_id: str | None = None
+    summary: str | None = None
+    error_message: str | None = None
+    failure_kind: FailureKind | None = None
+    exit_code: int | None = None
+    usage: dict[str, Any] | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class TaskRecord(BaseModel):
+    task_id: str
+    agent: str
+    title: str
+    prompt: str
+    status: TaskStatus
+    permission_profile: str
+    workspace_mode: WorkspaceMode
+    repository: str
+    base_ref: str
+    base_commit: str | None = None
+    workspace: str | None = None
+    branch: str | None = None
+    workspace_created: bool = False
+    workspace_owner: str | None = None
+    allowed_paths: list[str] = Field(default_factory=list)
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    timeout_seconds: int
+    model: str | None = None
+    session_id: str | None = None
+    pid: int | None = None
+    pid_created: float | None = None
+    owner_instance: str | None = None
+    parent_task_id: str | None = None
+    kind: Literal["new", "resume", "retry"] = "new"
+    attempt: int = 1
+    exit_code: int | None = None
+    summary: str | None = None
+    error: str | None = None
+    failure_kind: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    changed_files: list[dict[str, str]] = Field(default_factory=list)
+    usage: dict[str, Any] | None = None
+    created_at: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    updated_at: str
+
+    @property
+    def is_terminal(self) -> bool:
+        from .scheduler.lifecycle import TERMINAL_STATES
+
+        return self.status in TERMINAL_STATES

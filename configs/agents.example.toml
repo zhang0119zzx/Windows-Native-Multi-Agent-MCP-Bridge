@@ -1,0 +1,67 @@
+# AgentBridge configuration example.
+# Copy to %LOCALAPPDATA%\AgentBridge\agents.toml (scripts\install.ps1 does this) and edit.
+# The supervisor is NOT configured here: each MCP client starts the server with --supervisor <id>.
+
+[bridge]
+max_concurrent_tasks = 3          # across all agents, per bridge instance
+max_queued_tasks = 20
+default_timeout_seconds = 1800
+max_timeout_seconds = 14400
+max_retries_per_task = 3
+health_check_timeout_seconds = 20
+summary_max_chars = 4000
+# data_dir = "D:/AgentBridgeData"   # default: %LOCALAPPDATA%\AgentBridge
+
+# ---------------------------------------------------------------------------
+# Agents. The table name is the agent ID used in every MCP tool call.
+# Add, remove or disable entries freely; nothing else in AgentBridge changes.
+#   adapter     built-in "codex" | "kiro" | "antigravity", or "package.module:ClassName"
+#   executable  name on PATH, absolute path, or a glob (newest match wins)
+#   permission_args.<profile>  override the CLI args used for a permission profile
+#   options     adapter-specific settings
+# ---------------------------------------------------------------------------
+
+[agents.codex]
+enabled = true
+adapter = "codex"
+# The Codex desktop app ships a current CLI; the npm "codex" on PATH may be older than
+# ~/.codex/config.toml. The glob survives desktop-app updates.
+executable = "%LOCALAPPDATA%\\OpenAI\\Codex\\bin\\*\\codex.exe"
+max_concurrent_tasks = 1
+# model = "gpt-6.2-sol"
+# options = { disable_bridge_mcp = true }   # disable AgentBridge MCP servers inside Codex workers (default true)
+
+[agents.kiro]
+enabled = true
+adapter = "kiro"
+executable = "kiro-cli"
+max_concurrent_tasks = 1
+# options = { agent = "my-worker-agent" }   # passed as --agent
+# If your kiro-cli predates 3.3.0, use V3 tool IDs:
+# permission_args = { read_only = ["--trust-tools=read_file,grep_search,file_search"] }
+
+[agents.antigravity]
+enabled = true
+adapter = "antigravity"
+executable = "agy"
+max_concurrent_tasks = 1
+
+# Example of an extra agent served by your own adapter class:
+# [agents.my-agent]
+# adapter = "my_adapters.foo:FooAdapter"
+# executable = "C:/Tools/foo/foo.exe"
+# permission_args = { custom = ["--some-safe-flag"] }
+
+[workspace]
+mode = "git_worktree"
+auto_cleanup = false              # true: remove worktrees of tasks that changed nothing
+# root = "D:/AgentBridgeWorktrees"  # default: <data_dir>\worktrees
+# allowed_repository_roots = ["D:/Projects"]
+
+[security]
+default_permission_profile = "read_only"
+allow_recursive_dispatch = false
+allow_auto_push = false           # must stay false: AgentBridge never pushes
+allow_auto_merge = false          # must stay false: AgentBridge never merges
+allow_dangerous_flags = false     # reject --dangerously-*, --yolo, --trust-all-tools, danger-full-access
+recursion_guard_server_names = ["agent-bridge", "agent_bridge", "agentbridge"]

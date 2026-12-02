@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local AgentBridge config and runtime data (never commit)
+configs/agents.toml
+# machine-specific MCP client registrations (absolute paths)
+.kiro/settings/
+.codex/
+*.agentbridge-backup-*
+agent-bridge-data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+
+# Secrets
+.env
+.env.*
