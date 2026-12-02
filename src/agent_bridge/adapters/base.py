@@ -63,6 +63,24 @@ class ParseState:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass
+class SecurityOption:
+    """A boolean adapter option the user may switch in AgentBridge Manager (Security page).
+
+    Stored as ``[agents.<id>.options].<key>``. The Manager only writes keys that an adapter
+    declares here, and asks for explicit confirmation when ``requires_confirmation`` is set."""
+
+    key: str
+    label: str
+    value: bool
+    default: bool
+    #: False when the option changes nothing on this machine (e.g. an OS sandbox exists)
+    relevant: bool
+    requires_confirmation: bool
+    description: str
+    risk: str = ""
+
+
 class EventSink(Protocol):
     async def emit(self, event: AgentEvent) -> None: ...
     async def raw(self, stream: str, line: str) -> None: ...
@@ -125,6 +143,10 @@ class BaseAgentAdapter(ABC):
     default_permission_args: ClassVar[dict[str, list[str]]] = {}
     #: four-layer description shown to the supervisor (prompt / cli / os / audit)
     enforcement: ClassVar[dict[str, dict[str, str]]] = {}
+    #: MCP client type this agent uses when it is the SUPERVISOR ("codex" / "kiro" / "antigravity"),
+    #: i.e. which project-level MCP config file the Manager registers AgentBridge in. None = the
+    #: agent can only be a worker until its registration format is added.
+    mcp_client: ClassVar[str | None] = None
 
     def __init__(self, agent_id: str, config: AgentConfig, bridge_config: BridgeConfig) -> None:
         self.agent_id = agent_id
@@ -134,6 +156,14 @@ class BaseAgentAdapter(ABC):
     # ------------------------------------------------------------------ description
     @abstractmethod
     def capabilities(self) -> AgentCapabilities: ...
+
+    def sandbox_info(self) -> dict[str, Any]:
+        """OS-level isolation of commands in restricted_exec: available True/False/None (unknown)."""
+        return {"available": None, "detail": self.enforcement.get("restricted_exec", {}).get("os") or "unknown"}
+
+    def security_options(self) -> list[SecurityOption]:
+        """User-switchable boolean security options (none by default)."""
+        return []
 
     #: official install locations tried when the executable is not configured explicitly and is
     #: not on PATH (an MCP client started before the CLI was installed keeps its old PATH).

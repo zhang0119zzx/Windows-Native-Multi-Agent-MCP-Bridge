@@ -10,6 +10,7 @@
      ~/.gemini/antigravity/mcp_config.json). Every edited file is backed up first by register-mcp.ps1.
   5. With -RemoveData: deletes the data directory (database, logs, agents.toml, worktrees folder).
   6. With -RemoveVenv: deletes the project's .venv.
+  7. Removes the "AgentBridge Manager" desktop shortcut if scripts\create-manager-shortcut.ps1 created one.
   The source folder itself is left in place; delete it manually afterwards.
 .EXAMPLE
   scripts\uninstall.ps1 -Workspace D:\Projects\demo -UserLevel -RemoveData -RemoveVenv -WhatIf
@@ -52,6 +53,10 @@ if ($UserLevel) {
 }
 if ($RemoveData -and (Test-Path $DataDir)) {
     if ($PSCmdlet.ShouldProcess($DataDir, 'delete AgentBridge data directory')) { Remove-Item $DataDir -Recurse -Force; Write-Host "removed $DataDir" }
+}
+$shortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'AgentBridge Manager.lnk'
+if (Test-Path $shortcut) {
+    if ($PSCmdlet.ShouldProcess($shortcut, 'remove AgentBridge Manager desktop shortcut')) { Remove-Item $shortcut; Write-Host "removed $shortcut" }
 }
 $venv = Join-Path $Root '.venv'
 if ($RemoveVenv -and (Test-Path $venv)) {

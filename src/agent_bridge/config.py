@@ -12,18 +12,23 @@ Resolution order for the data directory:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import tomllib
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .errors import BridgeError
 
 PERMISSION_PROFILES: tuple[str, ...] = ("read_only", "workspace_write", "restricted_exec", "custom")
+#: profiles a project or the Manager may pick as a default (custom needs per-agent args)
+DEFAULT_PROFILE_CHOICES: tuple[str, ...] = ("read_only", "workspace_write", "restricted_exec")
 AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+PROJECT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+DEFAULT_MANAGER_PORT = 8765
 
 
 def default_base_dir() -> Path:
@@ -100,6 +105,61 @@ class SecuritySettings(_Strict):
         return value
 
 
+class ManagerSettings(_Strict):
+    """AgentBridge Manager (local web UI). It always listens on 127.0.0.1 only."""
+
+    port: int = Field(DEFAULT_MANAGER_PORT, ge=1024, le=65535)
+
+
+class ProjectConfig(_Strict):
+    """A repository whose MCP registration passes ``--project <id>``.
+
+    The MCP server started for it only dispatches to ``workers`` and uses
+    ``default_permission_profile`` when a task does not name a profile. Agent IDs that are not
+    configured are reported as warnings, not load errors, so removing an agent by hand does not
+    stop every MCP server from starting."""
+
+    path: str = Field(min_length=1)
+    name: str | None = Field(None, max_length=100)
+    supervisor: str | None = None
+    workers: list[str] = Field(default_factory=list, max_length=64)
+    default_permission_profile: str | None = None
+
+    @field_validator("supervisor")
+    @classmethod
+    def _supervisor_id(cls, value: str | None) -> str | None:
+        if value is not None and not AGENT_ID_RE.match(value):
+            raise ValueError(f"invalid supervisor agent id {value!r}")
+        return value
+
+    @field_validator("workers")
+    @classmethod
+    def _worker_ids(cls, value: list[str]) -> list[str]:
+        for agent_id in value:
+            if not AGENT_ID_RE.match(agent_id):
+                raise ValueError(f"invalid worker agent id {agent_id!r}")
+        if len(set(value)) != len(value):
+            raise ValueError("workers contains duplicates")
+        return value
+
+    @field_validator("default_permission_profile")
+    @classmethod
+    def _profile(cls, value: str | None) -> str | None:
+        if value is not None and value not in DEFAULT_PROFILE_CHOICES:
+            raise ValueError(f"default_permission_profile must be one of {DEFAULT_PROFILE_CHOICES}")
+        return value
+
+    @model_validator(mode="after")
+    def _not_self(self) -> ProjectConfig:
+        if self.supervisor and self.supervisor in self.workers:
+            raise ValueError(f"supervisor {self.supervisor!r} cannot also be a worker of the same project")
+        return self
+
+    @property
+    def display_name(self) -> str:
+        return self.name or Path(self.path).name or self.path
+
+
 def _default_agents() -> dict[str, AgentConfig]:
     return {
         "codex": AgentConfig(adapter="codex", executable="codex"),
@@ -113,10 +173,15 @@ class BridgeConfig(_Strict):
     agents: dict[str, AgentConfig] = Field(default_factory=_default_agents)
     workspace: WorkspaceSettings = Field(default_factory=WorkspaceSettings)
     security: SecuritySettings = Field(default_factory=SecuritySettings)
+    manager: ManagerSettings = Field(default_factory=ManagerSettings)
+    projects: dict[str, ProjectConfig] = Field(default_factory=dict)
 
     # Filled by load_config, not read from TOML.
     source_path: str | None = None
     data_dir: str = ""
+    #: short SHA-256 of the config file bytes (None = built-in defaults); lets the Manager tell
+    #: which running MCP server instances still use an older version of the file
+    config_digest: str | None = None
 
     @field_validator("agents")
     @classmethod
@@ -125,6 +190,16 @@ class BridgeConfig(_Strict):
             if not AGENT_ID_RE.match(agent_id):
                 raise ValueError(
                     f"invalid agent id {agent_id!r}: use 1-32 chars of a-z, 0-9, '-' or '_'"
+                )
+        return value
+
+    @field_validator("projects")
+    @classmethod
+    def _project_ids(cls, value: dict[str, ProjectConfig]) -> dict[str, ProjectConfig]:
+        for project_id in value:
+            if not PROJECT_ID_RE.match(project_id):
+                raise ValueError(
+                    f"invalid project id {project_id!r}: use 1-64 chars of a-z, 0-9, '-' or '_'"
                 )
         return value
 
@@ -158,17 +233,18 @@ def resolve_config_path(cli_path: str | None) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
-def load_config(config_path: str | Path | None = None, data_dir: str | None = None) -> BridgeConfig:
-    """Load and validate configuration. Raises BridgeError(config_error) on problems."""
-    path = resolve_config_path(str(config_path) if config_path else None)
-    raw: dict[str, Any] = {}
-    if path is not None:
-        if not path.is_file():
-            raise BridgeError("config_error", f"config file not found: {path}")
-        try:
-            raw = tomllib.loads(path.read_text(encoding="utf-8"))
-        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
-            raise BridgeError("config_error", f"invalid TOML in {path}: {exc}") from exc
+def digest_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def parse_config_text(text: str, origin: str = "defaults") -> BridgeConfig:
+    """Validate TOML text exactly like the MCP server does (no path resolution).
+
+    Used by load_config and by the Manager to check an edit before it is written."""
+    try:
+        raw: dict[str, Any] = tomllib.loads(text) if text else {}
+    except tomllib.TOMLDecodeError as exc:
+        raise BridgeError("config_error", f"invalid TOML in {origin}: {exc}") from exc
 
     bridge_raw = raw.get("bridge", {})
     if isinstance(bridge_raw, dict) and "supervisor" in bridge_raw:
@@ -180,16 +256,39 @@ def load_config(config_path: str | Path | None = None, data_dir: str | None = No
         )
 
     try:
-        config = BridgeConfig.model_validate(raw)
+        return BridgeConfig.model_validate(raw)
     except ValidationError as exc:
-        raise BridgeError("config_error", f"invalid configuration ({path or 'defaults'}): {exc}") from exc
+        raise BridgeError("config_error", f"invalid configuration ({origin}): {exc}") from exc
 
-    resolved_dir = (
-        data_dir
-        or os.environ.get("AGENT_BRIDGE_DATA_DIR")
-        or config.bridge.data_dir
-        or str(default_base_dir())
-    )
-    config.data_dir = str(Path(resolved_dir).expanduser().resolve())
+
+def resolve_data_dir(config: BridgeConfig, data_dir: str | None) -> tuple[str, str]:
+    """Return (absolute data dir, source) where source is cli / env / config / default."""
+    if data_dir:
+        value, source = data_dir, "cli"
+    elif os.environ.get("AGENT_BRIDGE_DATA_DIR"):
+        value, source = os.environ["AGENT_BRIDGE_DATA_DIR"], "env"
+    elif config.bridge.data_dir:
+        value, source = config.bridge.data_dir, "config"
+    else:
+        value, source = str(default_base_dir()), "default"
+    return str(Path(value).expanduser().resolve()), source
+
+
+def load_config(config_path: str | Path | None = None, data_dir: str | None = None) -> BridgeConfig:
+    """Load and validate configuration. Raises BridgeError(config_error) on problems."""
+    path = resolve_config_path(str(config_path) if config_path else None)
+    data = b""
+    if path is not None:
+        if not path.is_file():
+            raise BridgeError("config_error", f"config file not found: {path}")
+        data = path.read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise BridgeError("config_error", f"invalid TOML in {path}: {exc}") from exc
+
+    config = parse_config_text(text, str(path) if path else "defaults")
+    config.data_dir, _ = resolve_data_dir(config, data_dir)
     config.source_path = str(path.resolve()) if path else None
+    config.config_digest = digest_bytes(data) if path else None
     return config

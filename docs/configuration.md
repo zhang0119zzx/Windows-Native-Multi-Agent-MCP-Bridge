@@ -7,6 +7,9 @@
 | 配置文件 | `--config` → 环境变量 `AGENT_BRIDGE_CONFIG` → `%LOCALAPPDATA%\AgentBridge\agents.toml` → 内置默认（codex / kiro / antigravity） |
 | 数据目录 | `--data-dir` → `AGENT_BRIDGE_DATA_DIR` → `[bridge].data_dir` → `%LOCALAPPDATA%\AgentBridge` |
 | Supervisor | `--supervisor` → `AGENT_BRIDGE_SUPERVISOR`（不能写在配置文件里） |
+| 项目 | `--project <id>` → `AGENT_BRIDGE_PROJECT`（可选；指向 `[projects.<id>]`） |
+
+AgentBridge Manager 读写同一个文件：保存前校验并备份（`agents.toml.agentbridge-backup-<时间>`），用 tomlkit 保留注释与手工内容，原子替换。见 [manager.md](manager.md)。
 
 数据目录内容：`agent_bridge.sqlite`、`logs\bridge.log`、`logs\tasks\<task_id>\stdout.log|stderr.log|command.log`、`worktrees\<task_id>`。不要把数据目录放在源码仓库内。
 
@@ -47,7 +50,7 @@ Agent ID 规则：1–32 个字符，`a-z 0-9 - _`。
 | --- | --- | --- |
 | codex | ① `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`（桌面版，取最新）② PATH 上的 `codex` | `disable_bridge_mcp`（默认 true）：Worker 运行时禁用其 Codex 配置中的 AgentBridge |
 | kiro | ① PATH 上的 `kiro-cli` ② `%LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe` | `exec_commands`：restricted_exec 允许的命令模式（Kiro 语法，`*` 匹配任意字符；不允许单独的 `*`）。`exec_read_paths`：沙箱中命令可**读取**的目录，默认是 PATH 上 python/node/git/dotnet/cargo/go/java/uv 等的安装目录。`exec_os_sandbox`（默认 true）：restricted_exec 传 `--sandbox` |
-| antigravity | ① PATH 上的 `agy` ② `%LOCALAPPDATA%\agy\bin\agy.exe` | `exec_allow`：restricted_exec 允许的整行命令正则（默认为构建/测试命令，参数中不得含 `; & \| < > `` ` `` $`）。`allow_unsandboxed_exec`（默认 false）：系统没有 agy 终端沙箱（Windows 11 24H2 以下）时，是否仍允许 restricted_exec。`shell_note`（默认 true）：在提示词中告诉 Worker 当前档位能否运行命令 |
+| antigravity | ① PATH 上的 `agy` ② `%LOCALAPPDATA%\agy\bin\agy.exe` | `exec_allow`：restricted_exec 允许的整行命令正则（默认为构建/测试命令，参数中不得含 `; & \| < > `` ` `` $`）。`allow_unsandboxed_exec`（默认 false）：系统没有 agy 终端沙箱（Windows 11 24H2 以下）时，是否仍允许 restricted_exec（无操作系统隔离）。可在 Manager「权限」页经风险确认后切换。`shell_note`（默认 true）：在提示词中告诉 Worker 当前档位能否运行命令 |
 
 ### 权限档位如何落到各 CLI
 
@@ -67,6 +70,27 @@ Kiro 的 `agentbridge-*` 配置由 AgentBridge 在首次使用时写入 `~/.kiro
 | `root` | worktree 根目录（默认 `<data_dir>\worktrees`） |
 | `allowed_repository_roots` | 非空时只允许这些目录下的仓库 |
 
+## `[projects.<id>]`（v0.2.0）
+
+由 Manager 的「项目」页写入，也可以手工编辑。项目 ID：1–64 个字符，`a-z 0-9 - _`。
+
+```toml
+[projects.myproject]
+name = "MyProject"
+path = "D:\\Projects\\MyProject"         # Git 仓库根目录
+supervisor = "codex"                      # 可省略；不能同时出现在 workers 中
+workers = ["kiro", "antigravity"]         # 该项目的 MCP Server 只能派发给这些 Agent
+default_permission_profile = "workspace_write"   # 可省略 = [security].default_permission_profile
+```
+
+只有以 `--project <id>` 启动的 MCP Server 才执行这些约束（Manager 注册时会加上），见 [manager.md §2](manager.md#项目配置如何生效)。引用未配置的 Agent 不会导致配置加载失败，但在 `health_check` 与 Manager 中给出警告，派发时被拒绝。
+
+## `[manager]`（v0.2.0）
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `port` | 8765 | Manager 端口（1024–65535）。只监听 127.0.0.1，不能配置地址 |
+
 ## `[security]`
 
 | 键 | 说明 |
@@ -85,8 +109,11 @@ Kiro 的 `agentbridge-*` 配置由 AgentBridge 在首次使用时写入 `~/.kiro
    - `parse_stdout_line(line, state)`：把一行输出转成统一事件，并写入 `state.session_id` / `state.messages` / `state.errors` / `state.completed`；
    - `finalize(state, exit_code)`：通常直接 `return self.outcome_from_state(state, exit_code)`；
    - 可选 `auth_status()`、`default_permission_args`、`enforcement`。
+   - 可选（Manager 使用）：`mcp_client`（该 Agent 作为 Supervisor 时的 MCP Client 注册格式：`codex` / `kiro` / `antigravity`）、`sandbox_info()`、`security_options()`（可在界面切换的布尔安全选项）。
 2. 在 `adapters/registry.py` 的 `ADAPTERS` 中注册，或在配置中写 `adapter = "my_pkg.module:MyAdapter"`（模块需在 Python 路径上）。
-3. 添加 `[agents.<id>]` 配置并运行 `scripts\doctor.ps1`。
+3. 添加 `[agents.<id>]` 配置（或在 Manager 的 Agents 页添加）并运行 `scripts\doctor.ps1`。
+
+新 Agent 若要作为 Supervisor 且使用新的 MCP 配置格式，还需要在 `scripts/register-mcp.ps1` 与 `agent_bridge/manager/registration.py` 中加入该格式。
 
 示例：`tests/fakes/fake_adapter.py`（测试用）。
 
@@ -94,6 +121,6 @@ Kiro 的 `agentbridge-*` 配置由 AgentBridge 在首次使用时写入 `~/.kiro
 
 | 变量 | 说明 |
 | --- | --- |
-| `AGENT_BRIDGE_CONFIG` / `AGENT_BRIDGE_DATA_DIR` / `AGENT_BRIDGE_SUPERVISOR` | 见上 |
+| `AGENT_BRIDGE_CONFIG` / `AGENT_BRIDGE_DATA_DIR` / `AGENT_BRIDGE_SUPERVISOR` / `AGENT_BRIDGE_PROJECT` | 见上 |
 | `AGENT_BRIDGE_LOG_LEVEL` | DEBUG / INFO / WARNING |
 | `AGENT_BRIDGE_PARENT_TASK_ID` / `AGENT_BRIDGE_DEPTH` | Bridge 为每个 Worker 设置，请勿手动设置 |

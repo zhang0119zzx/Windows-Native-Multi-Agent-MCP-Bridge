@@ -151,6 +151,12 @@ class KiroAdapter(BaseAgentAdapter):
                   "Built-in file tools are outside the sandbox. On Windows, toolchains installed under your user profile may be invisible inside it",
         },
     }
+    mcp_client = "kiro"
+
+    def sandbox_info(self) -> dict[str, Any]:
+        if not self.config.options.get("exec_os_sandbox", True):
+            return {"available": False, "detail": "options.exec_os_sandbox = false: restricted_exec runs WITHOUT --sandbox"}
+        return {"available": True, "detail": "kiro-cli --sandbox (Kiro local command sandbox: network blocked, fs block mode)"}
 
     def capabilities(self) -> AgentCapabilities:
         return AgentCapabilities(

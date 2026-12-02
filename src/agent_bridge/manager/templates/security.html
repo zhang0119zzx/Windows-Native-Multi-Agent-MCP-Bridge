@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field, sandbox_badge, instance_state with context %}
+{% block title %}权限{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>权限设置</h1><div class="sub">Security：图形化管理现有权限机制。修改写入配置文件，由新启动的 MCP Server 使用。</div></div>
+</div>
+
+<div class="grid grid-2">
+  <div class="card">
+    <h2>系统</h2>
+    <div class="kv">
+      <div>操作系统</div><div>{{ windows.label }}</div>
+      <div>Windows Job Objects</div><div>{% if job_objects %}<span class="badge b-ok">可用</span>（Worker 进程树管理）{% else %}<span class="badge b-bad">不可用</span>{% endif %}</div>
+      <div>配置文件</div><div class="mono small break">{{ config_state.path }}</div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>全局默认权限</h2>
+    <form method="post" action="/security/default-profile" class="row">{{ csrf_field() }}
+      <select name="profile">{% for prof in PROFILES %}<option value="{{ prof }}" {{ 'selected' if prof == sec.default_permission_profile else '' }}>{{ PROFILE_LABELS[prof] }}</option>{% endfor %}</select>
+      <button class="btn btn-primary">保存</button>
+    </form>
+    <p class="help">任务没有指定 permission_profile、且所属项目没有设置默认权限时使用。项目默认权限在 <a href="/projects">项目</a> 页设置。</p>
+  </div>
+</div>
+
+<div class="alert alert-info"><strong>生效方式</strong>：保存只写配置文件。
+  ① 正在运行的任务不受影响：它们的 CLI 参数在进程启动时已经确定。
+  ② 已运行的 MCP Server 继续使用启动时加载的配置，直到在 MCP Client 中重新连接 agent-bridge（Kiro IDE 的 MCP 面板、新开 Codex 会话；kiro-cli / agy 每次运行都会启动新的 Server）。
+  ③ 新启动的 MCP Server 加载新配置，它派发的新任务使用新的权限参数。
+  {% if instances %}<br>当前运行中的 MCP Server：{% for i in instances %}{{ i.supervisor or "—" }}{% if i.project %}/{{ i.project }}{% endif %} {{ instance_state(i.config_state) }}{% if not loop.last %}；{% endif %}{% endfor %}{% endif %}
+</div>
+
+{% for row in rows %}
+<div class="card">
+  <div class="card-head"><h2>{{ row.id }} <span class="muted small">Adapter {{ row.adapter }}</span>{% if not row.enabled %} <span class="badge b-muted">已禁用</span>{% endif %}</h2>
+    {% if row.sandbox %}<span>命令沙箱：{{ sandbox_badge(row.sandbox) }}</span>{% endif %}</div>
+  {% if row.error %}<div class="alert alert-error">Adapter 无法加载：{{ row.error }}</div>{% else %}
+  <p class="small muted">{{ row.sandbox.detail }}</p>
+  <div class="table-wrap"><table>
+    <tr><th>档位</th><th>可用</th><th>CLI 层约束</th><th>操作系统隔离</th></tr>
+    {% for p in row.profiles %}
+    <tr><td class="nowrap">{{ p.name }}{% if p.name == sec.default_permission_profile %} <span class="badge b-info">全局默认</span>{% endif %}</td>
+      <td>{% if p.ok %}<span class="badge b-ok">可用</span>{% else %}<span class="badge b-warn">不可用</span>{% endif %}</td>
+      <td class="small">{% if p.ok %}{{ p.enforcement.get("cli", "—") }}{% else %}{{ p.reason }}{% endif %}</td>
+      <td class="small">{% if p.ok %}{{ p.enforcement.get("os", "—") }}{% else %}—{% endif %}</td></tr>
+    {% endfor %}
+  </table></div>
+  <p class="small"><strong>restricted_exec 当前有效模式：</strong>{{ row.restricted_mode }}</p>
+
+  {% for o in row.options %}
+  <div class="section-sep"></div>
+  <h3>{{ o.label }} <code>{{ o.key }}</code></h3>
+  <div class="kv small">
+    <div>当前操作系统</div><div>{{ windows.label }}</div>
+    <div>{{ row.id }} 原生命令沙箱</div><div>{{ sandbox_badge(row.sandbox) }} {{ row.sandbox.detail }}</div>
+    <div>是否已允许无沙箱执行</div><div>{% if o.value %}<span class="badge b-warn">已允许</span>{% else %}<span class="badge b-ok">未允许（默认）</span>{% endif %}</div>
+    <div>需要重启 MCP Server</div><div>是：运行中的 MCP Server 重启后才会使用新值；运行中的任务不受影响</div>
+  </div>
+  <p class="small">{{ o.description }}</p>
+  {% if not o.relevant %}
+  <p class="small"><span class="badge b-ok">无需开启</span> 本机支持该 Agent 的原生命令沙箱，此选项不改变任何行为。</p>
+  {% endif %}
+  {% if o.value %}
+  <form method="post" action="/security/agents/{{ row.id }}/option" class="row">{{ csrf_field() }}
+    <input type="hidden" name="key" value="{{ o.key }}"><input type="hidden" name="value" value="0">
+    <button class="switch on" aria-label="关闭"></button><span>已开启 · 点击关闭，恢复默认安全策略</span>
+  </form>
+  {% else %}
+  {% if o.risk %}<div class="risk">{{ o.risk }}</div>{% endif %}
+  <form method="post" action="/security/agents/{{ row.id }}/option">{{ csrf_field() }}
+    <input type="hidden" name="key" value="{{ o.key }}"><input type="hidden" name="value" value="1">
+    {% if o.requires_confirmation %}<label class="check small"><input type="checkbox" name="accept_risk" value="yes" required> 我已阅读上述风险，只在可信项目中使用</label>{% endif %}
+    <div class="row"><button class="switch" aria-label="开启"></button><span>已关闭 · 勾选确认后点击开启</span></div>
+  </form>
+  {% endif %}
+  {% endfor %}
+
+  {% if row.notes %}<details><summary class="small">兼容性说明</summary><ul class="small">{% for n in row.notes %}<li>{{ n }}</li>{% endfor %}</ul></details>{% endif %}
+  {% endif %}
+</div>
+{% endfor %}
+
+<div class="card">
+  <h2>其他安全机制（固定启用，不在界面中修改）</h2>
+  <table>
+    <tr><td>防止 Supervisor 调用自身</td><td><span class="badge b-ok">启用</span></td><td class="small">派发给 --supervisor 自己返回 self_dispatch_forbidden</td></tr>
+    <tr><td>防止递归任务委派</td><td>{% if not sec.allow_recursive_dispatch %}<span class="badge b-ok">启用</span>{% else %}<span class="badge b-bad">已被配置关闭</span>{% endif %}</td><td class="small">Worker 内启动的 Bridge 拒绝派发（环境变量 + 命名 Job Object 检测）</td></tr>
+    <tr><td>禁止自动 Push / Merge</td><td><span class="badge b-ok">启用</span></td><td class="small">allow_auto_push / allow_auto_merge 只能为 false</td></tr>
+    <tr><td>全权限参数</td><td>{% if not sec.allow_dangerous_flags %}<span class="badge b-ok">拒绝</span>{% else %}<span class="badge b-bad">已被配置允许</span>{% endif %}</td><td class="small">--dangerously-*、--yolo、--trust-all-tools、danger-full-access、always-proceed</td></tr>
+    <tr><td>工作区隔离</td><td><span class="badge b-ok">启用</span></td><td class="small">写任务在独立 git worktree（分支 agent/&lt;task_id&gt;）中运行</td></tr>
+    <tr><td>进程树管理</td><td>{% if job_objects %}<span class="badge b-ok">启用</span>{% else %}<span class="badge b-bad">不可用</span>{% endif %}</td><td class="small">每个 Worker 进程树放入 Windows Job Object，取消、超时或 Bridge 退出时整体终止</td></tr>
+  </table>
+  <p class="help">命令白名单、Git worktree 与 Job Object 都不是完整的安全隔离。各 Agent 实际受到的约束见上表与 docs/agent-compatibility.md §4。</p>
+</div>
+{% endblock %}

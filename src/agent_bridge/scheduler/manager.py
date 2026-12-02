@@ -89,11 +89,15 @@ class TaskManager:
         *,
         supervisor: str | None,
         instance_id: str | None = None,
+        project: str | None = None,
     ) -> None:
         self.config = config
         self.storage = storage
         self.registry = registry
         self.supervisor = supervisor
+        #: --project <id>: this bridge serves one configured project and enforces its worker list
+        self.project_id = project
+        self.project = config.projects.get(project) if project else None
         self.instance_id = instance_id or f"inst_{secrets.token_hex(6)}"
         self.worktrees = WorktreeManager(config.worktrees_path)
         self.sessions = SessionManager(storage, registry)
@@ -106,7 +110,10 @@ class TaskManager:
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> list[str]:
-        self.storage.register_instance(self.instance_id, os.getpid(), process_create_time(os.getpid()), self.supervisor)
+        self.storage.register_instance(
+            self.instance_id, os.getpid(), process_create_time(os.getpid()), self.supervisor,
+            project=self.project_id, config_path=self.config.source_path, config_digest=self.config.config_digest,
+        )
         self._refresh_worker_context()
         recovered = self.recover_orphans()
         if recovered:
@@ -169,6 +176,38 @@ class TaskManager:
                 "self_dispatch_forbidden",
                 f"agent {agent_id!r} is the supervisor of this bridge and cannot receive tasks from itself",
             )
+        self._guard_project(agent_id)
+
+    def _guard_project(self, agent_id: str) -> None:
+        if not self.project_id:
+            return
+        if self.project is None:
+            raise BridgeError(
+                "project_not_configured",
+                f"this AgentBridge server was started with --project {self.project_id!r}, but "
+                f"[projects.{self.project_id}] is not in {self.config.source_path or 'the configuration'}. "
+                "Fix or remove this MCP registration in AgentBridge Manager (Projects).",
+            )
+        if self.project.supervisor and self.project.supervisor != self.supervisor:
+            raise BridgeError(
+                "supervisor_mismatch",
+                f"project {self.project_id!r} is configured with supervisor {self.project.supervisor!r}, but this "
+                f"server was started as {self.supervisor!r} (a stale registration?). Update or remove it in "
+                "AgentBridge Manager (Projects).",
+            )
+        if agent_id not in self.project.workers:
+            raise BridgeError(
+                "worker_not_allowed",
+                f"agent {agent_id!r} is not a worker of project {self.project_id!r} "
+                f"(workers: {self.project.workers}). Change the project's workers in AgentBridge Manager, "
+                "then restart this MCP server.",
+            )
+
+    def default_profile(self) -> str:
+        """Profile used when a task does not name one: project default, then the global default."""
+        if self.project and self.project.default_permission_profile:
+            return self.project.default_permission_profile
+        return self.config.security.default_permission_profile
 
     def _agent_sem(self, agent_id: str) -> asyncio.Semaphore:
         if agent_id not in self._agent_sems:
@@ -221,7 +260,7 @@ class TaskManager:
     ) -> dict[str, Any]:
         self._guard_dispatch(spec.agent)
         adapter = self.registry.adapter_for_dispatch(spec.agent)
-        profile = validate_profile(spec.permission_profile or self.config.security.default_permission_profile)
+        profile = validate_profile(spec.permission_profile or self.default_profile())
         self._validate_agent_args(adapter, profile, spec.model)
         timeout = self._timeout(spec.timeout_seconds)
         allowed = validate_allowed_paths(spec.allowed_paths)
@@ -302,7 +341,7 @@ class TaskManager:
             except BridgeError as exc:
                 results.append({"index": index, "ok": False, "agent": spec.agent, "title": spec.title, "error": {"code": exc.code, "message": exc.message}})
         warnings: list[str] = []
-        writers = [(i, s) for i, s in enumerate(specs) if is_write_profile(s.permission_profile or self.config.security.default_permission_profile)]
+        writers = [(i, s) for i, s in enumerate(specs) if is_write_profile(s.permission_profile or self.default_profile())]
         for a in range(len(writers)):
             for b in range(a + 1, len(writers)):
                 (ia, sa), (ib, sb) = writers[a], writers[b]
@@ -820,6 +859,29 @@ class TaskManager:
         return {"task_id": task_id, "workspace_owner": owner.task_id, "workspace": owner.workspace, "actions": actions}
 
     # ------------------------------------------------------------------ agents & health
+    def _project_allows(self, agent_id: str) -> bool:
+        try:
+            self._guard_project(agent_id)
+            return True
+        except BridgeError:
+            return False
+
+    def project_info(self) -> dict[str, Any] | None:
+        if not self.project_id:
+            return None
+        if self.project is None:
+            return {"id": self.project_id, "configured": False}
+        return {
+            "id": self.project_id,
+            "configured": True,
+            "name": self.project.display_name,
+            "path": self.project.path,
+            "supervisor": self.project.supervisor,
+            "workers": list(self.project.workers),
+            "default_permission_profile": self.default_profile(),
+            "note": "only the listed workers can receive tasks from this server",
+        }
+
     def list_agents(self) -> dict[str, Any]:
         agents = []
         for agent_id, entry in self.registry.entries.items():
@@ -828,7 +890,9 @@ class TaskManager:
                 "adapter": entry.config.adapter or agent_id,
                 "enabled": entry.config.enabled,
                 "is_supervisor": agent_id == self.supervisor,
-                "dispatchable": entry.config.enabled and entry.adapter is not None and agent_id != self.supervisor,
+                "project_worker": self._project_allows(agent_id) if self.project_id else None,
+                "dispatchable": entry.config.enabled and entry.adapter is not None and agent_id != self.supervisor
+                and self._project_allows(agent_id),
                 "executable": entry.config.executable or (entry.adapter.default_executable if entry.adapter else None),
                 "max_concurrent_tasks": entry.config.max_concurrent_tasks,
                 "error": entry.error,
@@ -844,7 +908,28 @@ class TaskManager:
                         pass
                 item["permission_profiles"] = profiles
             agents.append(item)
-        return {"supervisor": self.supervisor, "agents": agents}
+        result: dict[str, Any] = {"supervisor": self.supervisor, "agents": agents, "default_permission_profile": self.default_profile()}
+        if self.project_id:
+            result["project"] = self.project_info()
+        return result
+
+    def project_warnings(self) -> list[str]:
+        if not self.project_id:
+            return []
+        if self.project is None:
+            return [f"--project {self.project_id!r} is not configured in [projects]; all dispatches are refused"]
+        warnings = []
+        if self.project.supervisor and self.project.supervisor != self.supervisor:
+            warnings.append(
+                f"project {self.project_id!r} expects supervisor {self.project.supervisor!r} but this server runs as "
+                f"{self.supervisor!r}; all dispatches are refused"
+            )
+        unknown = [w for w in self.project.workers if w not in self.registry.entries]
+        if unknown:
+            warnings.append(f"project workers not configured in [agents]: {unknown}")
+        if not self.project.workers:
+            warnings.append(f"project {self.project_id!r} has no workers; every dispatch is refused")
+        return warnings
 
     async def health(self, agent: str | None) -> dict[str, Any]:
         ids = [agent] if agent else self.registry.ids()
@@ -873,12 +958,15 @@ class TaskManager:
             warnings.append("no supervisor identity configured (--supervisor / AGENT_BRIDGE_SUPERVISOR); self-dispatch cannot be prevented")
         if ctx.is_worker:
             warnings.append("this bridge runs inside a worker task; dispatch tools are disabled")
+        warnings += self.project_warnings()
         return {
             "bridge": {
                 "version": __version__,
                 "instance_id": self.instance_id,
                 "pid": os.getpid(),
                 "supervisor": self.supervisor,
+                "project": self.project_info(),
+                "config_digest": self.config.config_digest,
                 "worker_context": {"is_worker": ctx.is_worker, "reasons": ctx.reasons, "depth": ctx.depth},
                 "data_dir": self.config.data_dir,
                 "config_file": self.config.source_path,

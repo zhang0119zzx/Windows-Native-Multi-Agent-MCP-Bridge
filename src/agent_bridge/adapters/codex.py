@@ -57,6 +57,11 @@ class CodexAdapter(BaseAgentAdapter):
                   "as a separate Windows user, so toolchains installed under your user profile (e.g. per-user Python) are not visible",
         },
     }
+    mcp_client = "codex"
+
+    def sandbox_info(self) -> dict[str, object]:
+        return {"available": True, "detail": "Codex built-in Windows sandbox (enforced by Codex): writes limited to the "
+                                             "worktree and %TEMP%, no network"}
 
     def capabilities(self) -> AgentCapabilities:
         return AgentCapabilities(

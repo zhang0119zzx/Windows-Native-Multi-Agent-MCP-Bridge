@@ -8,7 +8,12 @@
 | `not_installed` | CLI 不在 PATH。设置 `executable` 为绝对路径；注意 MCP Client 启动的进程可能与你的终端 PATH 不同 |
 | `auth_required` | 在终端里登录一次：`codex login` / `kiro-cli login` / 运行 `agy`。kiro-cli 不共享 Kiro IDE 的登录 |
 | Antigravity 任务 `failed`，`permission_denied`，提到 `Bash` | agy headless 自动拒绝了 Shell 命令，Worker 没有产出就结束了（agy 会声明 `SUCCESS`，见 `outcome.agent.reported`）。需要运行命令的任务请交给 Kiro 或 Codex 的 `restricted_exec` |
-| Antigravity `restricted_exec` 返回 `[capability_not_supported]` | agy 的终端沙箱需要 Windows 11 24H2。在此之前的系统上，允许的命令会在没有隔离的情况下运行，所以默认拒绝。确实需要时设置 `[agents.antigravity.options] allow_unsandboxed_exec = true` |
+| Antigravity `restricted_exec` 返回 `[capability_not_supported]` | agy 的终端沙箱需要 Windows 11 24H2。在此之前的系统上，允许的命令会在没有隔离的情况下运行，所以默认拒绝。确实需要时在 Manager「权限」页开启（或设置 `[agents.antigravity.options] allow_unsandboxed_exec = true`），然后重启 MCP Server |
+| `[worker_not_allowed]` | 该 MCP Server 以 `--project` 启动，目标 Agent 不在项目的 Worker 列表中。在 Manager 项目页勾选它，再重启 MCP Server |
+| `[supervisor_mismatch]` | 项目的 Supervisor 已改为另一个 Agent，而这个 Server 来自旧 Supervisor 的注册。在 Manager 项目页卸载旧注册，或改回 Supervisor |
+| `[project_not_configured]` | 注册参数中的 `--project <id>` 在配置中不存在（项目被删除或配置文件不同）。在 Manager 中重新添加项目并「更新 MCP 注册」，或卸载该注册 |
+| Manager 保存后行为没变 | 运行中的 MCP Server 不热加载配置。总览页会标出"使用旧配置，需重启"的实例；在 MCP Client 中重新连接 agent-bridge |
+| Manager 打不开 / 端口被占用 | 用 `scripts\start-manager.ps1 -Port 8800` 换端口，或在设置页修改 `[manager].port`。Manager 只接受 `127.0.0.1` / `localhost` 访问 |
 | Kiro `restricted_exec` 中命令"not recognized" | Kiro Windows 沙箱只允许读取工作区和授权目录。默认会授权 PATH 上常见工具链的安装目录；其他工具在 `[agents.kiro.options] exec_read_paths` 中加入其安装目录（只读） |
 | Kiro `restricted_exec` 中命令被拒绝（`Blocked by a permission rule ... Source: agent-profile`） | 命令不在白名单中。在 `[agents.kiro.options] exec_commands` 中加入该命令的模式 |
 | Kiro 任务报 `[unsafe_workspace]` | 仓库中有 `.kiro/agents/agentbridge-*.json`，它会覆盖 AgentBridge 的权限配置。从仓库中删除这些文件 |
@@ -20,7 +25,7 @@
 | 任务 `failed`，`failure_kind=quota_exceeded` | Agent 账户额度用尽或被限流，等待恢复或换 Worker |
 | `[unsafe_argument]` | 入口是 `.cmd/.bat` 且参数含 `" % ! ^ & \| < >`。改用真实 `.exe` 路径 |
 | `[shared_write_forbidden]` | 写任务必须使用 `workspace_mode="worktree"` |
-| `[workspace_dirty]`（cleanup） | worktree 里有未提交修改（通常就是 Worker 的成果）。先集成或保存，再 `force=true` |
+| `[workspace_dirty]`（cleanup） | worktree 里有未提交修改（通常就是 Worker 的成果）。先集成或保存，再 `force=true`（只有 MCP 工具提供 force；Manager 不提供） |
 | `[recursive_dispatch_forbidden]` | 这个 Bridge 是被某个 Worker 间接启动的；Worker 不允许继续派发 |
 | `[self_dispatch_forbidden]` | 目标 Agent 就是当前 Supervisor |
 | `wait_tasks` 超时报错 | MCP Client 自身有工具超时（Codex 默认 60 秒）。把 `timeout_seconds` 设为 30 左右并多次调用，或在 Codex 配置中为该 Server 设置 `tool_timeout_sec` |

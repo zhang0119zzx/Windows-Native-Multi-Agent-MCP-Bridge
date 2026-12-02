@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field, icon with context %}
+{% block title %}项目{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>项目配置</h1><div class="sub">Project Workspace：每个项目选择一个 Supervisor 与任意数量的 Worker，并注册项目级 MCP。</div></div>
+</div>
+
+<div class="card">
+  {% if items %}
+  <div class="table-wrap"><table>
+    <tr><th>项目</th><th>路径</th><th>Supervisor</th><th>Workers</th><th>默认权限</th><th>MCP 注册</th></tr>
+    {% for it in items %}
+    <tr>
+      <td><a href="/projects/{{ it.id }}"><strong>{{ it.p.display_name }}</strong></a><div class="small muted mono">{{ it.id }}</div></td>
+      <td class="mono small break">{{ it.p.path }}{% if not it.exists %} <span class="badge b-bad">不存在</span>{% endif %}</td>
+      <td>{{ it.p.supervisor or "—" }}</td>
+      <td>{{ it.p.workers|join(", ") if it.p.workers else "—" }}</td>
+      <td>{{ it.p.default_permission_profile or "（全局默认）" }}</td>
+      <td>{% if not it.p.supervisor %}<span class="badge b-muted">未选择 Supervisor</span>
+        {% elif not it.client %}<span class="badge b-warn">该 Supervisor 无注册方式</span>
+        {% elif it.status.consistent %}<span class="badge b-ok">已注册</span>
+        {% elif it.status.registered %}<span class="badge b-warn">参数不一致</span>
+        {% else %}<span class="badge b-muted">未注册</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p class="muted">还没有项目。添加一个本地 Git 仓库开始。</p>{% endif %}
+</div>
+
+<div class="card" id="add">
+  <h2>添加项目</h2>
+  <form method="post" action="/projects">{{ csrf_field() }}
+    <div class="grid grid-2">
+      <label class="field"><span>本地 Git 仓库根目录（绝对路径）</span><input type="text" name="path" required placeholder="D:\Projects\MyProject"></label>
+      <label class="field"><span>显示名称（可选，默认取文件夹名）</span><input type="text" name="name"></label>
+    </div>
+    <button class="btn btn-primary">添加</button>
+  </form>
+  <p class="help">只把项目写入 AgentBridge 配置，不修改仓库，也不会把项目设为任何 Agent 的可信项目。</p>
+</div>
+{% endblock %}

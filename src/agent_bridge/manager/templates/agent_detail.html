@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field, health_badge, login_badge, yesno, sandbox_badge with context %}
+{% block title %}{{ row.id }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>{{ row.id }}</h1><div class="sub"><a href="/agents">Agents</a> / {{ row.id }} · Adapter {{ row.adapter }}</div></div>
+  <form method="post" action="/health" class="inline-form" data-busy="检测中…">{{ csrf_field() }}<input type="hidden" name="agent" value="{{ row.id }}"><button class="btn btn-primary">健康检查</button></form>
+</div>
+{% if row.error %}<div class="alert alert-error">Adapter 无法加载：{{ row.error }}。需要先完成 Adapter 接入，或改用已注册的 Adapter。</div>{% endif %}
+
+<div class="grid grid-2">
+  <div class="card">
+    <h2>配置（可编辑）</h2>
+    <form method="post" action="/agents/{{ row.id }}">{{ csrf_field() }}
+      <label class="field"><span>Adapter</span>
+        <select name="adapter" id="adapter-select">
+          {% set known = adapters|map(attribute="name")|list %}
+          {% for a in adapters %}<option value="{{ a.name }}" {{ 'selected' if a.name == row.adapter else '' }}>{{ a.name }}</option>{% endfor %}
+          <option value="__custom__" {{ 'selected' if row.adapter not in known else '' }}>自定义 Adapter 类</option>
+        </select></label>
+      <label class="field" id="adapter-custom-row"><span>自定义 Adapter 类（package.module:ClassName）</span>
+        <input type="text" name="adapter_custom" value="{{ row.adapter if row.adapter not in known else '' }}"></label>
+      <label class="field"><span>可执行文件（留空 = Adapter 默认 <code>{{ row.default_executable or "—" }}</code> + 自动检测）</span>
+        <input type="text" name="executable" value="{{ row.executable or '' }}"></label>
+      <div class="help">自动检测结果：{% if row.resolved %}<span class="mono">{{ row.resolved }}</span>{% else %}<span class="badge b-bad">未找到</span>{% endif %}</div>
+      <div class="grid grid-2">
+        <label class="field"><span>最大并发</span><input type="number" name="max_concurrent_tasks" min="1" max="16" value="{{ row.max_concurrent_tasks }}"></label>
+        <label class="field"><span>模型（可选）</span><input type="text" name="model" value="{{ row.model or '' }}"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="enabled" {{ 'checked' if row.enabled else '' }}> 启用（禁用后不能接收任务；作为 Supervisor 不受影响）</label>
+      <button class="btn btn-primary">保存</button>
+    </form>
+    <h3>高级选项（只读）</h3>
+    <div class="kv small">
+      <div>extra_args</div><div class="mono">{{ row.extra_args|pretty }}</div>
+      <div>permission_args</div><div class="mono">{{ row.permission_args|pretty }}</div>
+      <div>options</div><div class="mono">{{ row.options|pretty }}</div>
+    </div>
+    <p class="help">高级选项请直接编辑配置文件；安全相关开关在 <a href="/security">权限</a> 页面。</p>
+  </div>
+
+  <div>
+    <div class="card">
+      <h2>健康检查</h2>
+      {% set h = row.health %}
+      <div class="kv">
+        <div>CLI 状态</div><div>{{ health_badge(h) }}</div>
+        <div>登录状态</div><div>{{ login_badge(h) }}</div>
+        <div>版本</div><div>{{ (h.get("version") if h else None) or "—" }}</div>
+        <div>可执行文件</div><div class="mono small break">{{ (h.get("executable") if h else None) or "—" }}</div>
+        <div>入口类型</div><div>{{ (h.get("entry_type") if h else None) or "—" }}</div>
+        <div>详情</div><div class="small">{{ ((h.get("detail") if h else None) or "—")|redact }}</div>
+        <div>检查时间</div><div>{{ (h.get("checked_at") if h else None)|localtime }}</div>
+      </div>
+    </div>
+    {% if row.capabilities %}
+    <div class="card">
+      <h2>能力与兼容性</h2>
+      {% set c = row.capabilities %}
+      <div class="kv">
+        <div>非交互执行</div><div>{{ yesno(c.non_interactive) }}</div>
+        <div>结构化输出</div><div>{{ yesno(c.structured_output) }}</div>
+        <div>会话恢复</div><div>{{ yesno(c.session_resume) }}</div>
+        <div>任务取消</div><div>{{ yesno(c.cancel) }}</div>
+        <div>运行中追加指令</div><div>{{ yesno(c.send_message) }}</div>
+        <div>本机已验证</div><div>{{ yesno(c.verified_on_this_machine) }}</div>
+        <div>命令沙箱</div><div>{{ sandbox_badge(row.sandbox) }} <span class="small muted">{{ row.sandbox.detail }}</span></div>
+        <div>MCP Client 注册</div><div>{% if row.mcp_client %}{{ row.mcp_client }}（可作 Supervisor）{% else %}未接入（只能作 Worker）{% endif %}</div>
+      </div>
+      <h3>权限档位</h3>
+      <table>
+        {% for p in row.profiles %}
+        <tr><td class="nowrap">{{ p.name }}</td><td>{% if p.ok %}<span class="badge b-ok">可用</span>{% else %}<span class="badge b-warn">不可用</span>{% endif %}</td>
+          <td class="small">{% if p.ok %}{{ p.enforcement.get("cli", "") }}{% else %}{{ p.reason }}{% endif %}</td></tr>
+        {% endfor %}
+      </table>
+      <h3>说明</h3>
+      <ul class="small">{% for n in c.notes %}<li>{{ n }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+    <div class="card">
+      <h2>删除 Agent 配置</h2>
+      <p class="small">只删除配置文件中的 <code>[agents.{{ row.id }}]</code>。不会卸载 CLI，也不会删除其账户、历史记录或用户配置。</p>
+      {% if refs %}<p class="small"><span class="badge b-warn">被项目引用</span> {{ refs|join("、") }}：需先修改这些项目。</p>{% endif %}
+      <form method="post" action="/agents/{{ row.id }}/delete" data-confirm="从配置中删除 Agent {{ row.id }}？（不会卸载 CLI）">{{ csrf_field() }}
+        <button class="btn btn-danger" {{ 'disabled' if refs else '' }}>删除</button></form>
+    </div>
+  </div>
+</div>
+{% endblock %}

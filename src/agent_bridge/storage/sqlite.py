@@ -12,7 +12,7 @@ from typing import Any
 from ..models import TaskRecord, TaskStatus, iso, utcnow
 from ..scheduler.lifecycle import ACTIVE_STATES, predecessors
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -74,9 +74,14 @@ CREATE TABLE IF NOT EXISTS instances (
     pid INTEGER NOT NULL,
     pid_created REAL,
     supervisor TEXT,
-    started_at TEXT NOT NULL
+    started_at TEXT NOT NULL,
+    project TEXT,
+    config_path TEXT,
+    config_digest TEXT
 );
 """
+
+_INSTANCE_COLUMNS_V3 = ("project", "config_path", "config_digest")
 
 _JSON_LIST_FIELDS = ("allowed_paths", "acceptance_criteria", "warnings", "changed_files")
 _JSON_OBJ_FIELDS = ("usage",)
@@ -98,11 +103,18 @@ class Storage:
             self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     def _migrate(self) -> None:
-        """Add columns introduced after a database was created (v1 -> v2)."""
-        existing = {row["name"] for row in self._conn.execute("PRAGMA table_info(tasks)")}
-        for column in ("agent_status", "agent_reported"):
-            if column not in existing:
-                self._conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
+        """Add columns introduced after a database was created (v1 -> v2 -> v3)."""
+        for table, columns in (("tasks", ("agent_status", "agent_reported")), ("instances", _INSTANCE_COLUMNS_V3)):
+            existing = {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}
+            for column in columns:
+                if column in existing:
+                    continue
+                try:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+                except sqlite3.OperationalError as exc:
+                    # another bridge process sharing the data dir migrated at the same moment
+                    if "duplicate column" not in str(exc).lower():
+                        raise
 
     def close(self) -> None:
         with self._lock:
@@ -182,6 +194,7 @@ class Storage:
         agent: str | None = None,
         statuses: Iterable[str] | None = None,
         owner_instance: str | None = None,
+        repository: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[TaskRecord], int]:
@@ -189,6 +202,10 @@ class Storage:
         if agent:
             where.append("agent = ?")
             params.append(agent)
+        if repository:
+            # Windows paths: compare case-insensitively (stored value is git's toplevel as a Path).
+            where.append("repository = ? COLLATE NOCASE")
+            params.append(repository)
         status_list = list(statuses or [])
         if status_list:
             where.append(f"status IN ({', '.join('?' * len(status_list))})")
@@ -274,12 +291,23 @@ class Storage:
         return {"timestamp": row["ts"], "event_type": row["event_type"], "payload": json.loads(row["payload"])}
 
     # ------------------------------------------------------------------ instances
-    def register_instance(self, instance_id: str, pid: int, pid_created: float | None, supervisor: str | None) -> None:
+    def register_instance(
+        self,
+        instance_id: str,
+        pid: int,
+        pid_created: float | None,
+        supervisor: str | None,
+        *,
+        project: str | None = None,
+        config_path: str | None = None,
+        config_digest: str | None = None,
+    ) -> None:
         with self._lock:
             self._conn.execute(
-                "INSERT OR REPLACE INTO instances (instance_id, pid, pid_created, supervisor, started_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (instance_id, pid, pid_created, supervisor, iso(utcnow())),
+                "INSERT OR REPLACE INTO instances "
+                "(instance_id, pid, pid_created, supervisor, started_at, project, config_path, config_digest) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (instance_id, pid, pid_created, supervisor, iso(utcnow()), project, config_path, config_digest),
             )
 
     def list_instances(self) -> list[dict[str, Any]]:

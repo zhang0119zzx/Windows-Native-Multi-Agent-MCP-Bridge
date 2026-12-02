@@ -1,5 +1,47 @@
 # 测试报告
 
+## v0.2.0（AgentBridge Manager、项目约束、Antigravity 无沙箱执行开关）
+
+运行：2026-12-02　环境同下（Windows 10 Pro 21H2 19044.3086，Python 3.12.3，pwsh 7.5.3 与 Windows PowerShell 5.1）
+
+### Mock 测试（`uv run pytest`）：148 passed
+
+| 文件 | 内容 | 真实组件 |
+| --- | --- | --- |
+| `tests/unit/test_manager_config.py`（22） | `[projects]` / `[manager]` 校验（Supervisor 不能是 Worker、重复、非法档位、端口）；未配置的 Agent 不导致加载失败；配置摘要；ConfigStore 保留注释、备份、原子写入、校验失败不写文件、CRLF、`[agents]` 缺失时补默认、从示例创建、恢复备份；Agent 增改删；未接入 Adapter 被拒绝；被项目引用的 Agent 不能删除；无沙箱开关需要确认，**写入后新建的 Adapter 实际生成 `--settings` 参数，关闭后恢复 `capability_not_supported`**；Codex / Kiro 参数不受影响；Settings 保存与恢复默认；项目角色规则 | 真实文件 |
+| `tests/integration/test_project_scope.py`（6） | `--project`：Worker 白名单、项目默认权限、显式权限优先、retry 受约束、`list_agents` / `health_check` 报告项目；`supervisor_mismatch`、`project_not_configured` 拒绝全部派发；无 `--project` 时行为不变；实例登记 `project/config_path/config_digest`；v2 数据库迁移 | 真实调度器、进程、git |
+| `tests/integration/test_manager_web.py`（24） | 外来 Host → 400；缺少 Token、错误 Origin、其他端口、无 Origin/Referer → 403；Referer 兜底；CSP 等安全头；GET 无副作用；非法 ID 与路径穿越 → 404；重定向不指向外部地址；Agent 全流程；健康检查真实探测；无沙箱开关需要确认并对新 Registry 生效；旧配置实例被标记；Settings 保存/校验失败/恢复默认/备份/恢复；配置无效时仍可恢复；项目添加、角色、Prompt、删除；**任务标题、提示词、Diff 中的 `<script>` 被转义**；**跨实例取消终止进程树且所有者不覆盖状态**；**有未提交修改时拒绝清理、分支有未合并提交时拒绝删分支**；**Manager 不恢复也不删除其他实例的任务** | 真实 SQLite、git、Worker 进程（假 CLI）、Job Object |
+| `tests/integration/test_manager_registration.py`（4） | 真实 `register-mcp.ps1`：Kiro / Codex / Antigravity 三种格式注册 → Python 读回 `--project` → 其他 Server 原样保留（单元素数组、日期字符串、中文）→ 有备份、无临时文件 → 不一致检测 → 更新 → 卸载只删自己；非法值不会传给 PowerShell。**另用 Windows PowerShell 5.1 运行同一组测试，全部通过** | 真实 PowerShell 与文件 |
+
+原有 92 个测试全部通过（未修改）。
+
+### 真实测试
+
+| 测试 | 结果 | 证据 |
+| --- | --- | --- |
+| `tests/e2e/test_real_manager.py`：独立 Git 仓库（路径含中文和空格）；Manager 添加项目（Supervisor kiro、Worker antigravity、默认 restricted_exec）→ 注册 MCP（真实脚本）→ `kiro-cli mcp list` 在项目目录中看到 agent-bridge → 用注册文件中的命令启动真实 MCP STDIO Server | ✅ 1 passed（42 s） | `D:\AgentBridge-E2E\manager-e2e\evidence-20261202-091540.json` |
+| 　开关关闭：派发 Antigravity → `capability_not_supported`；派发 codex → `worker_not_allowed`；派发 kiro → `self_dispatch_forbidden` | ✅ | 同上 |
+| 　Manager 中不勾选确认就开启 → 被拒绝；勾选后开启 → 新 Server 的 `health_check.config_digest` 等于新文件摘要，`restricted_exec` 出现在可用档位 | ✅ | 同上 |
+| 　真实 agy 运行 `python -m unittest -v test_calc` → `succeeded`，工具输出 `Ran 1 test … OK`；`enforcement.os` 明确写"NONE … WITHOUT OS isolation" | ✅ `task_20261202141543_96d76c6d` | 同上 |
+| 　真实 agy 运行 `whoami` → agy 拒绝（"permission check failed for unsandboxed whoami"）→ 任务 `failed / permission_denied` | ✅ `task_20261202141605_ffa887f9` | 同上 |
+| 　Manager 中关闭 → 新 Server 再次 `capability_not_supported`；Manager 卸载注册 → 文件中不再有 agent-bridge | ✅ | 同上 |
+| Codex 注册：Manager 为已信任的独立项目 `独立项目 todo` 更新注册 → `codex mcp list --json` 显示带 `--project todo` 的新参数；用该命令启动真实 MCP Server：`list_agents` 返回项目约束，派发给 codex 自己被拒绝。验证后用备份恢复了原配置 | ✅ | 本节记录 |
+| 关闭 Manager 不影响 MCP Server：Antigravity 任务 `task_20261202141756_fe62fc8f` 运行中强制结束 Manager 进程 → Kiro IDE 的 MCP Server（PID 32012）仍存活，任务继续运行并 `succeeded`；Supervisor 在 worktree 中自行运行 `python -m unittest` 4/4 通过 | ✅ | 本节记录 |
+| Manager 安全清理（真实数据目录）：有未提交修改的 worktree 被拒绝；已合并的只读任务 worktree 与分支被删除 | ✅ | 本节记录 |
+| 原有核心回归 `test_real_agents.py`（v0.2.0 代码，Kiro + Antigravity，含 restricted_exec 与并行隔离） | ✅ 11 passed（4 min 36 s） | `D:\AgentBridge-E2E\logs\regression-v0.2.0-kiro-antigravity.log` |
+| Codex Worker 回归 `test_real_agents.py`（v0.2.0 代码，额度在 10:35 恢复后运行）：health、read_only、write + resume、cancel、restricted_exec | ✅ 5 passed，1 skipped（并行测试需要两个 Agent；Codex 并行已由早先的 Codex + Antigravity / Kiro 运行覆盖） | `D:\AgentBridge-E2E\logs\codex-regression-v0.2.0.log` |
+
+### 未验证 / 限制
+
+- Antigravity CLI 作为 Supervisor 的项目级注册：脚本往返测试通过，但没有用真实 agy 会话加载（`agy mcp list` 不显示项目级文件）。
+- Antigravity App / IDE：Manager 只做项目级注册，不涉及其用户级配置。
+- 运行中的 MCP Server 不热加载配置；Manager 只能提示需要重启。
+- 截图：`docs/screenshots/`（demo 配置副本 + 真实数据目录，Edge headless，`scripts\capture-manager-screenshots.ps1`）。
+
+---
+
+## v0.1.0
+
 最近运行：2026-12-02　环境：Windows 10 21H2（19044）、Python 3.12.3、Node 24.15、Git 2.54.0、pytest 9.2、MCP Python SDK 2.3.0
 Agent 版本：Codex CLI 0.171.0-alpha.13.2、kiro-cli 3.8.1、agy 1.5.22、Kiro IDE 1.6.8
 
@@ -63,6 +105,8 @@ Mock 测试与真实 Agent 测试分开统计。Mock 测试只证明 AgentBridge
 | `test_real_restricted_exec_runs_tests_within_limits[codex]` | ❌ 同上 |
 
 额度错误被正确识别为 `quota_exceeded`（Bridge 行为正确），但这三项没有证明 Codex 在最新代码上可用，因此不计为通过。日志：`D:\AgentBridge-E2E\logs\codex-regression-v0.1.0.log`。
+
+额度恢复后（10:37），同一组测试在 **v0.2.0 代码**上 5 项全部通过（见本报告顶部 v0.2.0 节）。v0.2.0 对 Codex Adapter 只增加了 `mcp_client` 与 `sandbox_info()` 两项声明，命令构建与输出解析未改。`v0.1.0` 标签本身没有重新运行 Codex 测试。
 
 ### 权限描述的再次独立审查（2026-12-02）
 

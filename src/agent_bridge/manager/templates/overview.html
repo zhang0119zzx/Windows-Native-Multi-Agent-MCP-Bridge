@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field, health_badge, login_badge, status_badge, instance_state with context %}
+{% block title %}总览{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>系统总览</h1><div class="sub">Overview</div></div>
+  <div class="row">
+    <form method="post" action="/health" class="inline-form" data-busy="检测中…">{{ csrf_field() }}<button class="btn btn-primary">Agent 健康检查</button></form>
+    <a class="btn" href="/projects#add">添加项目</a>
+    <a class="btn" href="/tasks">任务记录</a>
+    <a class="btn" href="/security">权限设置</a>
+  </div>
+</div>
+
+<div class="grid grid-5">
+  <div class="stat"><div class="label">AgentBridge 版本</div><div class="value">{{ version }}</div></div>
+  <div class="stat"><div class="label">Windows</div><div class="value small">{{ windows.product }} {{ windows.display_version or "" }}</div>
+    <div class="hint">build {{ windows.build }}{% if windows.ubr is not none %}.{{ windows.ubr }}{% endif %}</div></div>
+  <div class="stat"><div class="label">Agents（已配置 / 已启用 / 可用）</div>
+    <div class="value">{{ counts.configured }} / {{ counts.enabled }} / {% if counts.checked %}{{ counts.available }}{% else %}<span class="muted">?</span>{% endif %}</div>
+    <div class="hint">{% if checked_at %}可用数来自健康检查 {{ checked_at|localtime }}{% else %}可用数：尚未运行健康检查{% endif %}</div></div>
+  <div class="stat"><div class="label">运行中任务</div><div class="value">{{ active_count }}</div><div class="hint">queued / starting / running，共 {{ total_tasks }} 条记录</div></div>
+  <div class="stat"><div class="label">运行中的 MCP Server</div><div class="value">{{ instances|length }}</div><div class="hint">由 MCP Client 启动的 agent-bridge 进程</div></div>
+</div>
+
+{% if warnings %}
+<div class="card">
+  <h2>警告</h2>
+  <div class="alert alert-warn"><ul>{% for w in warnings %}<li>{{ w }}</li>{% endfor %}</ul></div>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="card-head"><h2>Agent 状态</h2><span class="muted small">{% if checked_at %}最近检查：{{ checked_at|localtime }}{% else %}未检查：点击「Agent 健康检查」（不消耗模型额度）{% endif %}</span></div>
+  <div class="table-wrap"><table>
+    <tr><th>Agent</th><th>Adapter</th><th>启用</th><th>CLI</th><th>版本</th><th>登录</th><th>可执行文件</th></tr>
+    {% for r in rows %}
+    <tr>
+      <td><a href="/agents/{{ r.id }}">{{ r.id }}</a></td>
+      <td>{{ r.adapter }}{% if r.error %} <span class="badge b-bad">Adapter 错误</span>{% endif %}</td>
+      <td>{% if r.enabled %}<span class="badge b-ok">启用</span>{% else %}<span class="badge b-muted">禁用</span>{% endif %}</td>
+      <td>{{ health_badge(r.health) }}</td>
+      <td class="small">{{ (r.health.get("version") if r.health else None) or "—" }}</td>
+      <td>{{ login_badge(r.health) }}</td>
+      <td class="small break mono">{{ (r.health.get("executable") if r.health else None) or r.resolved or "未找到" }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+</div>
+
+<div class="card">
+  <div class="card-head"><h2>最近任务</h2><a href="/tasks">全部任务 →</a></div>
+  {% if recent %}
+  <div class="table-wrap"><table>
+    <tr><th>Task ID</th><th>项目</th><th>Worker</th><th>标题</th><th>状态</th><th>开始时间</th><th>耗时</th></tr>
+    {% for row in recent %}
+    <tr>
+      <td class="mono small nowrap"><a href="/tasks/{{ row.t.task_id }}">{{ row.t.task_id }}</a></td>
+      <td>{{ row.project }}</td><td>{{ row.t.agent }}</td><td>{{ row.t.title }}</td>
+      <td>{{ status_badge(row.t.status.value) }}</td>
+      <td class="nowrap small">{{ row.t.started_at|localtime }}</td><td class="nowrap small">{{ row.duration }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<p class="muted">还没有任务记录。任务由 Supervisor 通过 MCP 工具派发。</p>{% endif %}
+</div>
+
+<div class="card">
+  <h2>运行中的 MCP Server 实例</h2>
+  {% if instances %}
+  <table>
+    <tr><th>Supervisor</th><th>项目</th><th>PID</th><th>启动时间</th><th>配置</th></tr>
+    {% for i in instances %}
+    <tr><td>{{ i.supervisor or "—" }}</td><td>{{ i.project or "—（未限定项目）" }}</td><td>{{ i.pid }}</td>
+      <td class="small">{{ i.started_at|localtime }}</td><td>{{ instance_state(i.config_state) }}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="help">每个 MCP Client 以 STDIO 启动自己的 agent-bridge 进程。Manager 只读取它们的登记信息，不接管其中的任务。</p>
+  {% else %}<p class="muted">没有运行中的 MCP Server（MCP Client 连接时才会启动）。</p>{% endif %}
+</div>
+{% endblock %}

@@ -15,6 +15,7 @@ from ..errors import BridgeError
 ENV_PARENT_TASK = "AGENT_BRIDGE_PARENT_TASK_ID"
 ENV_DEPTH = "AGENT_BRIDGE_DEPTH"
 ENV_SUPERVISOR = "AGENT_BRIDGE_SUPERVISOR"
+ENV_PROJECT = "AGENT_BRIDGE_PROJECT"
 
 PROFILE_DESCRIPTIONS: dict[str, str] = {
     "read_only": "Analysis and review. The worker must not modify files.",

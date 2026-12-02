@@ -45,6 +45,18 @@ sessions/manager.py  resume 可行性判断
 - Bridge 启动/派发时检查：环境变量 `AGENT_BRIDGE_PARENT_TASK_ID`，以及当前进程是否属于某个运行中任务的命名 Job（Job 由所有子孙进程继承，Worker CLI 清理环境变量也无效）。命中则所有派发类工具返回 `recursive_dispatch_forbidden`。
 - Codex Worker 额外禁用其配置中的 AgentBridge MCP Server。
 
+## AgentBridge Manager（v0.2.0）
+
+```
+浏览器 ──HTTP 127.0.0.1──> manager/app.py（Starlette + Jinja2，Host/Origin/CSRF/CSP）
+                             ├─ config_store.py  tomlkit 读写 agents.toml（校验 → 备份 → 原子替换）
+                             ├─ registration.py  读取项目级 MCP 配置；写入调用 scripts/register-mcp.ps1
+                             ├─ services.py      页面数据（AgentRegistry / Adapter 声明 / Storage）
+                             └─ TaskManager（不调用 start()）：result / logs / diff / cancel / cleanup
+```
+
+Manager 是独立进程，与 MCP Server 只通过 `agents.toml` 和共享 SQLite 联系。它不注册为实例、不恢复孤儿任务、不启动 Worker。MCP Server 启动时在 `instances` 表登记 `project`、`config_path`、`config_digest`，Manager 据此判断哪些实例需要重启。以 `--project` 启动的 Server 在 `_guard_dispatch` 中检查项目的 Worker 列表与 Supervisor，并用项目默认权限。
+
 ## 新增 Agent
 
 见 [configuration.md](configuration.md#新增-agent)。Scheduler、生命周期与 MCP Tools 不需要修改；测试 `tests/fakes/fake_adapter.py` 就是通过配置加载的外部 Adapter。

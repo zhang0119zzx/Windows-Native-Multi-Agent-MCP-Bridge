@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field, status_badge, yesno with context %}
+{% block title %}{{ r.task_id }}{% endblock %}
+{% block body_attrs %}{% if is_active %} data-autorefresh{% endif %}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>{{ r.title }}</h1>
+    <div class="sub"><a href="/tasks">任务</a> / <span class="mono">{{ r.task_id }}</span> · {{ status_badge(r.status.value) }}
+      {% if r.failure_kind %}<span class="badge b-bad">{{ r.failure_kind }}</span>{% endif %}</div></div>
+  <div class="row">
+    {% if is_active %}<label class="check small"><input type="checkbox" id="autorefresh"> 每 5 秒刷新</label>{% endif %}
+    <a class="btn" href="{{ full_path }}">刷新</a>
+    {% if is_active %}
+    <form method="post" action="/tasks/{{ r.task_id }}/cancel" class="inline-form" data-busy="取消中…"
+          data-confirm="取消任务 {{ r.task_id }}？Worker 的整个进程树会被终止。">{{ csrf_field() }}<button class="btn btn-danger">取消任务</button></form>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="kv">
+    <div>Worker Agent</div><div>{{ r.agent }}</div>
+    <div>项目 / 仓库</div><div>{{ project[1] }} · <span class="mono small">{{ r.repository }}</span></div>
+    <div>权限档位</div><div>{{ r.permission_profile }} · workspace_mode {{ r.workspace_mode }}</div>
+    <div>类型</div><div>{{ r.kind }}{% if r.parent_task_id %}（父任务 <a class="mono" href="/tasks/{{ r.parent_task_id }}">{{ r.parent_task_id }}</a>）{% endif %} · 第 {{ r.attempt }} 次</div>
+    <div>时间</div><div>创建 {{ r.created_at|localtime }} · 开始 {{ r.started_at|localtime }} · 结束 {{ r.finished_at|localtime }} · 耗时 {{ duration }}</div>
+    <div>Worktree</div><div class="mono small break">{{ r.workspace or "—" }}{% if r.workspace_mode == "worktree" and not r.workspace_created %} <span class="badge b-muted">已清理或未创建</span>{% endif %}</div>
+    <div>分支 / base commit</div><div class="mono small">{{ r.branch or "—" }} · {{ (r.base_commit or "")[:12] }}</div>
+    <div>Session ID</div><div class="mono small">{{ r.session_id or "—" }}</div>
+  </div>
+  {% if not is_active and r.workspace_created %}
+  <div class="section-sep"></div>
+  <form method="post" action="/tasks/{{ r.task_id }}/cleanup" class="row" data-busy="清理中…"
+        data-confirm="删除该任务的 worktree？有未提交修改时会被拒绝。">{{ csrf_field() }}
+    <button class="btn btn-danger btn-sm">清理 Worktree</button>
+    <label class="check small"><input type="checkbox" name="delete_branch"> 同时删除分支 {{ r.branch }}（仅当分支没有未合并到仓库 HEAD 的提交）</label>
+  </form>
+  <p class="help">清理沿用 cleanup_workspace 的安全检查：worktree 有未提交修改（通常是尚未集成的 Worker 结果）时拒绝；Manager 不提供 force。</p>
+  {% endif %}
+</div>
+
+<div class="tabs">
+  <a href="/tasks/{{ r.task_id }}?tab=overview" class="{{ 'active' if tab == 'overview' else '' }}">结果与 Outcome</a>
+  <a href="/tasks/{{ r.task_id }}?tab=logs" class="{{ 'active' if tab == 'logs' else '' }}">执行日志</a>
+  <a href="/tasks/{{ r.task_id }}?tab=diff" class="{{ 'active' if tab == 'diff' else '' }}">Git Diff</a>
+</div>
+
+{% if tab == "overview" %}
+{% set o = result.outcome %}
+<div class="grid grid-4">
+  <div class="stat"><div class="label">Process Outcome</div><div class="value">{{ yesno(o.process.ok, "正常退出", "异常") }}</div><div class="hint">exit_code = {{ o.process.exit_code }}</div></div>
+  <div class="stat"><div class="label">Agent Outcome</div><div class="value">{{ yesno(o.agent.ok, "success", o.agent.conclusion or "—") }}</div>
+    <div class="hint">Agent 声明：{{ o.agent.reported or "—" }}；Adapter 结论：{{ o.agent.conclusion or "—" }}</div></div>
+  <div class="stat"><div class="label">Bridge Checks</div><div class="value small">修改 {{ o.bridge_checks.changed_files }} 个文件</div>
+    <div class="hint">越界 {{ o.bridge_checks.allowed_paths_violations }} · 被拒操作 {{ o.bridge_checks.permission_denials }}{% if o.bridge_checks.write_task_without_changes %} · <span class="badge b-warn">写任务无修改</span>{% endif %}</div></div>
+  <div class="stat"><div class="label">Supervisor Acceptance</div><div class="value small">{{ o.acceptance.status }}</div>
+    <div class="hint">AgentBridge 不判断验收；没有 Supervisor 的验收记录。</div></div>
+</div>
+
+{% if result.error %}<div class="alert alert-error"><strong>{{ result.error.kind }}</strong><pre>{{ result.error.message|redact }}</pre></div>{% endif %}
+{% if result.warnings %}<div class="alert alert-warn"><strong>警告</strong><ul>{% for w in result.warnings %}<li>{{ w|redact }}</li>{% endfor %}</ul></div>{% endif %}
+
+<div class="grid grid-2">
+  <div class="card">
+    <h2>原始任务描述</h2>
+    <pre class="block">{{ prompt }}</pre>
+    {% if r.allowed_paths %}<h3>allowed_paths</h3><pre class="block small">{{ r.allowed_paths|join("\n") }}</pre>{% endif %}
+    {% if r.acceptance_criteria %}<h3>验收标准</h3><ul class="small">{% for c in r.acceptance_criteria %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}
+  </div>
+  <div class="card">
+    <h2>Agent 执行摘要 <span class="badge b-warn">不可信：Worker 写的文字</span></h2>
+    <div class="untrusted"><pre class="block">{{ (result.summary or "（无）")|redact }}</pre></div>
+    <h3>修改文件（git 计算）</h3>
+    {% if result.verification.changed_files_detail %}
+    <table>{% for c in result.verification.changed_files_detail %}
+      <tr><td class="nowrap"><span class="badge b-muted">{{ c.status }}</span></td><td class="mono small break">{{ c.path }}{% if c.get("old_path") %} ← {{ c.old_path }}{% endif %}</td>
+        <td>{% if c.path in result.verification.allowed_paths_violations %}<span class="badge b-warn">越界</span>{% endif %}</td></tr>{% endfor %}</table>
+    {% else %}<p class="muted small">没有修改。</p>{% endif %}
+    <h3>权限约束</h3>
+    <div class="kv small">{% for k, v in result.enforcement.items() %}<div>{{ k }}</div><div>{{ v }}</div>{% endfor %}</div>
+  </div>
+</div>
+
+{% elif tab == "logs" %}
+<div class="card">
+  <div class="row">
+    {% for s, label in [("events", "统一事件"), ("stdout", "stdout"), ("stderr", "stderr")] %}
+    <a class="btn btn-sm {{ 'btn-primary' if source == s else '' }}" href="/tasks/{{ r.task_id }}?tab=logs&source={{ s }}">{{ label }}</a>
+    {% endfor %}
+    <span class="spacer"></span><span class="muted small">共 {{ logs.total }} 条（日志在写入时已脱敏）</span>
+  </div>
+  {% if source == "events" %}
+  <div class="table-wrap"><table>
+    <tr><th>时间</th><th>事件</th><th>内容</th></tr>
+    {% for e in logs["items"] %}
+    <tr><td class="nowrap small">{{ e.timestamp|localtime }}</td><td class="nowrap small mono">{{ e.event_type }}</td>
+      <td><pre class="block small">{{ e.payload|pretty|redact }}</pre></td></tr>
+    {% endfor %}
+  </table></div>
+  {% else %}
+  <pre class="block log">{% for line in logs["items"] %}{{ line|redact }}
+{% endfor %}</pre>
+  {% endif %}
+  <div class="pager">
+    {% if offset > 0 %}<a class="btn btn-sm" href="/tasks/{{ r.task_id }}?tab=logs&source={{ source }}&offset={{ [offset - (100 if source == 'events' else 300), 0]|max }}">上一页</a>{% endif %}
+    <span class="muted small">{{ offset }}–{{ offset + logs["items"]|length }} / {{ logs.total }}</span>
+    {% if logs.next_offset %}<a class="btn btn-sm" href="/tasks/{{ r.task_id }}?tab=logs&source={{ source }}&offset={{ logs.next_offset }}">下一页</a>{% endif %}
+  </div>
+</div>
+
+{% else %}
+<div class="card">
+  {% if diff_error is defined %}<p class="muted">无法显示 Diff：{{ diff_error }}</p>
+  {% else %}
+  <div class="row"><span class="muted small">相对 base commit <code>{{ (diff.base_commit or "")[:12] }}</code>，包含未跟踪文件。共 {{ diff.total_chars }} 字符。</span></div>
+  {% if diff.allowed_paths_violations %}<div class="alert alert-warn">allowed_paths 以外的修改：{{ diff.allowed_paths_violations|join(", ") }}</div>{% endif %}
+  <pre class="block small">{{ diff.stat }}</pre>
+  {% if diff_lines %}
+  <div class="diff">{% for kind, line in diff_lines %}<div class="d-{{ kind }}">{{ line }}</div>{% endfor %}</div>
+  {% else %}<p class="muted">没有修改。</p>{% endif %}
+  <div class="pager">
+    {% if offset > 0 %}<a class="btn btn-sm" href="/tasks/{{ r.task_id }}?tab=diff&offset={{ [offset - 80000, 0]|max }}">上一页</a>{% endif %}
+    {% if diff.next_offset %}<a class="btn btn-sm" href="/tasks/{{ r.task_id }}?tab=diff&offset={{ diff.next_offset }}">下一页</a>{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

@@ -13,16 +13,21 @@
                  -Scope user: edits ~/.gemini/antigravity/mcp_config.json (App/IDE); -ConfigPath for any other file
 
   The registered command is:
-    <repo>\.venv\Scripts\python.exe -m agent_bridge.server --supervisor <id> --config <cfg> --data-dir <dir>
+    <repo>\.venv\Scripts\python.exe -m agent_bridge.server --supervisor <id> [--project <pid>] --data-dir <dir> --config <cfg>
+
+  -Project <pid> names a [projects.<pid>] table in agents.toml: that MCP server then only dispatches to the
+  project's workers and uses its default permission profile. AgentBridge Manager always passes it.
 .EXAMPLE
   scripts\register-mcp.ps1 -Client codex
   scripts\register-mcp.ps1 -Client kiro -Scope workspace -Workspace D:\Projects\demo
+  scripts\register-mcp.ps1 -Client kiro -Scope workspace -Workspace D:\Projects\demo -Project demo -Force
   scripts\register-mcp.ps1 -Client antigravity -Uninstall
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Mandatory = $true)][ValidateSet('codex', 'kiro', 'antigravity')][string]$Client,
     [string]$Supervisor,
+    [ValidatePattern('^[a-z0-9][a-z0-9_-]{0,63}$')][string]$Project,
     [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$ServerName = 'agent-bridge',
     [ValidateSet('user', 'workspace')][string]$Scope = 'user',
     [string]$Workspace,
@@ -42,7 +47,9 @@ if ($Supervisor -notmatch '^[a-z0-9][a-z0-9_-]{0,31}$') { throw "invalid supervi
 if (-not $BridgeConfig) { $BridgeConfig = Join-Path $DataDir 'agents.toml' }
 if (-not $Uninstall -and -not (Test-Path $Py)) { throw '.venv missing; run scripts\install.ps1 first' }
 
-$ServerArgs = @('-m', 'agent_bridge.server', '--supervisor', $Supervisor, '--data-dir', $DataDir)
+$ServerArgs = @('-m', 'agent_bridge.server', '--supervisor', $Supervisor)
+if ($Project) { $ServerArgs += @('--project', $Project) }
+$ServerArgs += @('--data-dir', $DataDir)
 if (Test-Path $BridgeConfig) { $ServerArgs += @('--config', $BridgeConfig) }
 # Read-only tools that a supervisor may call without confirmation. Dispatch/cancel/cleanup still ask.
 $AutoApprove = @('list_agents', 'health_check', 'list_tasks', 'get_task_status', 'get_task_result', 'get_task_logs', 'wait_tasks', 'get_task_diff')
@@ -56,15 +63,25 @@ function Backup-File([string]$path) {
 }
 
 function Write-Utf8NoBom([string]$path, [string]$text) {
+    # Atomic: write a temp file next to the target, then move it over the target.
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
-    [System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding $false))
+    $tmp = "$path.agentbridge-tmp-$PID"
+    [System.IO.File]::WriteAllText($tmp, $text, (New-Object System.Text.UTF8Encoding $false))
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+}
+
+function Read-JsonDocument([string]$text) {
+    # PowerShell 7.5+ converts date-like strings to DateTime unless told not to; keep other servers' values verbatim.
+    $cmd = Get-Command ConvertFrom-Json
+    if ($cmd.Parameters.ContainsKey('DateKind')) { return ($text | ConvertFrom-Json -DateKind String) }
+    return ($text | ConvertFrom-Json)
 }
 
 function Update-JsonConfig([string]$path, [bool]$withAutoApprove) {
     $doc = $null
     if ((Test-Path $path) -and ((Get-Item $path).Length -gt 0)) {
         $text = [System.IO.File]::ReadAllText($path)
-        if ($text.Trim()) { $doc = $text | ConvertFrom-Json }
+        if ($text.Trim()) { $doc = Read-JsonDocument $text }
     }
     if ($null -eq $doc) { $doc = [pscustomobject]@{} }
     if (-not ($doc.PSObject.Properties.Name -contains 'mcpServers')) {

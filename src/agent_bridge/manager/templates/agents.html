@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field, health_badge, login_badge with context %}
+{% block title %}Agents{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>Agent 管理</h1><div class="sub">配置中的 Agent（<code>[agents.&lt;id&gt;]</code>）。类型与数量不固定，Adapter 来自 Adapter Registry。</div></div>
+  <form method="post" action="/health" class="inline-form" data-busy="检测中…">{{ csrf_field() }}<button class="btn btn-primary">全部健康检查</button></form>
+</div>
+
+<div class="card">
+  <div class="table-wrap"><table>
+    <tr><th>启用</th><th>Agent</th><th>Adapter</th><th>可执行文件（配置 → 自动检测）</th><th>并发</th><th>CLI</th><th>登录</th><th>可作 Supervisor</th><th></th></tr>
+    {% for r in rows %}
+    <tr>
+      <td>
+        <form method="post" action="/agents/{{ r.id }}/toggle" class="inline-form">{{ csrf_field() }}
+          <input type="hidden" name="enabled" value="{{ '0' if r.enabled else '1' }}">
+          <button class="switch {{ 'on' if r.enabled else '' }}" title="{{ '点击禁用' if r.enabled else '点击启用' }}" aria-label="启用/禁用 {{ r.id }}"></button>
+        </form>
+      </td>
+      <td><a href="/agents/{{ r.id }}"><strong>{{ r.id }}</strong></a></td>
+      <td>{{ r.adapter }}{% if r.error %}<div class="small" ><span class="badge b-bad">Adapter 未接入或无法加载</span></div>{% endif %}</td>
+      <td class="small break"><span class="mono">{{ r.executable or ("（默认）" ~ (r.default_executable or "")) }}</span><br>
+        → {% if r.resolved %}<span class="mono">{{ r.resolved }}</span>{% else %}<span class="badge b-bad">未找到</span>{% endif %}</td>
+      <td>{{ r.max_concurrent_tasks }}</td>
+      <td>{{ health_badge(r.health) }}{% if r.health and r.health.get("version") %}<div class="small muted">{{ r.health.get("version") }}</div>{% endif %}</td>
+      <td>{{ login_badge(r.health) }}</td>
+      <td>{% if r.mcp_client %}<span class="badge b-ok">是（{{ r.mcp_client }}）</span>{% else %}<span class="badge b-muted">否</span>{% endif %}</td>
+      <td class="nowrap">
+        <form method="post" action="/health" class="inline-form" data-busy="…">{{ csrf_field() }}<input type="hidden" name="agent" value="{{ r.id }}"><button class="btn btn-sm">检查</button></form>
+        <a class="btn btn-sm" href="/agents/{{ r.id }}">编辑</a>
+      </td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  <p class="help">健康检查运行 <code>--version</code> 与各 CLI 不消耗额度的登录检测命令（如 <code>codex login status</code>、<code>kiro-cli whoami</code>）；没有此类命令的 CLI 显示「未知」。{% if checked_at %}最近检查：{{ checked_at|localtime }}。{% endif %}</p>
+</div>
+
+<div class="grid grid-2">
+  <div class="card" id="add">
+    <h2>新增 Agent</h2>
+    <form method="post" action="/agents">{{ csrf_field() }}
+      <label class="field"><span>Agent ID（工具调用中使用，1–32 个字符：a-z 0-9 - _）</span><input type="text" name="agent_id" required pattern="[a-z0-9][a-z0-9_\-]{0,31}" placeholder="例如 kiro-2"></label>
+      <label class="field"><span>Adapter</span>
+        <select name="adapter" id="adapter-select">
+          {% for a in adapters %}<option value="{{ a.name }}">{{ a.name }}（默认可执行文件 {{ a.default_executable }}）</option>{% endfor %}
+          <option value="__custom__">自定义 Adapter 类（package.module:ClassName）</option>
+        </select></label>
+      <label class="field" id="adapter-custom-row"><span>自定义 Adapter 类</span><input type="text" name="adapter_custom" placeholder="my_adapters.foo:FooAdapter"></label>
+      <label class="field"><span>可执行文件（可选：留空使用 Adapter 默认值与自动检测；可填绝对路径、PATH 上的名称或通配符）</span><input type="text" name="executable" placeholder="C:\Tools\foo\foo.exe"></label>
+      <div class="grid grid-2">
+        <label class="field"><span>最大并发</span><input type="number" name="max_concurrent_tasks" min="1" max="16" value="1"></label>
+        <label class="field"><span>模型（可选）</span><input type="text" name="model"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="enabled" checked> 启用</label>
+      <button class="btn btn-primary">添加</button>
+    </form>
+  </div>
+  <div class="card">
+    <h2>已注册的 Adapter</h2>
+    <table class="fixed">
+      <tr><th>Adapter</th><th>类</th><th>默认可执行文件</th><th>MCP Client 注册</th></tr>
+      {% for a in adapters %}
+      <tr><td>{{ a.name }}</td><td class="mono small">{{ a.cls }}</td><td class="mono small">{{ a.default_executable }}</td>
+        <td>{% if a.mcp_client %}{{ a.mcp_client }}{% else %}<span class="muted">未接入（只能作 Worker）</span>{% endif %}</td></tr>
+      {% endfor %}
+    </table>
+    <p class="help">尚未实现 Adapter 的 Agent 不能直接添加：需要先实现 <code>BaseAgentAdapter</code> 并在 <code>adapters/registry.py</code> 注册，
+      或填写可导入的 <code>package.module:ClassName</code>（见 docs/configuration.md「新增 Agent」）。界面会自动显示新的 Adapter。</p>
+  </div>
+</div>
+{% endblock %}

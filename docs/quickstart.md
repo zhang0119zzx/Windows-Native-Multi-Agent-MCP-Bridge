@@ -55,6 +55,8 @@ enabled = false           # 例如：暂时不用 Antigravity
 
 完整选项见 [configuration.md](configuration.md)。
 
+> **不想手动编辑文件？** 运行 `.\scripts\start-manager.ps1` 打开 AgentBridge Manager（`http://127.0.0.1:8765`）。第 3、4 节的配置与注册、以及第 8 节的清理都可以在浏览器中完成：Agents 页启用/禁用 Agent，项目页选择 Supervisor 与 Worker 并「注册 MCP」。见 [manager.md](manager.md)。
+
 ## 4. 为项目注册 MCP Server（选择主 Agent）
 
 谁来当主 Agent，由你在哪个 Agent 里注册 AgentBridge 决定。注册脚本会把 `--supervisor <id>` 写进启动命令，Bridge 据此拒绝把任务派给主 Agent 自己。推荐使用项目级配置（只影响这个项目）：

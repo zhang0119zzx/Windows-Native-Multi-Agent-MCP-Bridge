@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field with context %}
+{% block title %}配置错误{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>配置文件无效</h1><div class="sub">修复后刷新页面。MCP Server 在配置无效时无法启动。</div></div></div>
+<div class="card">
+  <p>请手动修改 <code>{{ config_state.path }}</code>，或从下面的备份恢复。</p>
+  {% if backups %}
+  <table>
+    {% for b in backups[:10] %}
+    <tr><td class="mono small">{{ b.name }}</td><td class="small">{{ b.time }}</td>
+      <td><form method="post" action="/settings/restore" class="inline-form" data-confirm="用 {{ b.name }} 覆盖当前配置文件？">{{ csrf_field() }}
+        <input type="hidden" name="name" value="{{ b.name }}"><button class="btn btn-sm">恢复</button></form></td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">没有可用的备份。</p>{% endif %}
+</div>
+{% endblock %}

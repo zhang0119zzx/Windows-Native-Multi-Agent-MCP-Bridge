@@ -25,6 +25,7 @@ from .base import (
     CommandSpec,
     ParseState,
     RunRequest,
+    SecurityOption,
     classify_error_text,
     clip,
     parse_json_line,
@@ -33,6 +34,14 @@ from .base import (
 from ..processes.windows import ResolvedExecutable
 
 _PERMISSION_NOTICE = re.compile(r"permission|approval|not allowed|denied|soft-den", re.IGNORECASE)
+
+#: Shown by AgentBridge Manager before allow_unsandboxed_exec can be switched on.
+UNSANDBOXED_RISK = (
+    "当前 Windows 环境不支持 Antigravity 原生命令沙箱。启用此选项后，Antigravity 将能够在没有操作系统沙箱保护的情况下"
+    "执行已授权命令。命令白名单、Git Worktree 和 Windows Job Objects 不构成完整安全隔离。请仅在可信项目中使用。"
+    "\n补充：白名单包含 python、node 等解释器，它们可以执行任意代码（例如 python -c \"...\"），"
+    "因此开启后 Worker 实际上可以以你的 Windows 账户运行任意程序。"
+)
 
 # Arguments may not contain shell chaining/redirection characters, so an allowed prefix cannot
 # smuggle a second command ("python x; whoami"). agy matches regex rules against the whole line
@@ -89,6 +98,38 @@ class AntigravityAdapter(BaseAgentAdapter):
             "os": "--sandbox requested; agy's terminal sandbox needs Windows 11 24H2, so on Windows 10 allowed commands run WITHOUT OS isolation",
         },
     }
+    mcp_client = "antigravity"
+
+    def describe_enforcement(self, profile: str) -> dict[str, str]:
+        base = super().describe_enforcement(profile)
+        if profile == "restricted_exec" and profile not in self.config.permission_args:
+            base["os"] = (
+                "agy terminal sandbox (--sandbox)" if self.os_sandbox_supported() else
+                "NONE: this Windows build has no agy terminal sandbox (needs Windows 11 24H2); allow-listed commands run "
+                "WITHOUT OS isolation because allow_unsandboxed_exec = true"
+            )
+        return base
+
+    def sandbox_info(self) -> dict[str, Any]:
+        if self.os_sandbox_supported():
+            return {"available": True, "detail": "agy terminal sandbox (--sandbox) is supported on this Windows build"}
+        return {"available": False, "detail": "agy terminal sandbox requires Windows 11 24H2 (build 26100) or later"}
+
+    def security_options(self) -> list[SecurityOption]:
+        return [SecurityOption(
+            key="allow_unsandboxed_exec",
+            label="允许无沙箱执行 restricted_exec",
+            value=bool(self.config.options.get("allow_unsandboxed_exec", False)),
+            default=False,
+            relevant=not self.os_sandbox_supported(),
+            requires_confirmation=True,
+            description=(
+                "关闭（默认）：本机没有 agy 终端沙箱时，派发 restricted_exec 返回 capability_not_supported。"
+                "开启：restricted_exec 使用 --mode accept-edits 与每次运行的命令白名单（--settings），"
+                "白名单以外的命令被 agy 拒绝；没有操作系统隔离。"
+            ),
+            risk=UNSANDBOXED_RISK,
+        )]
 
     def capabilities(self) -> AgentCapabilities:
         return AgentCapabilities(

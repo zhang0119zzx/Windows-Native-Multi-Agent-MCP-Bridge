@@ -12,6 +12,8 @@
 
 项目级配置文件包含本机绝对路径，请加入项目的 `.gitignore`（`.kiro/settings/`、`.codex/`、`.agents/mcp_config.json`、`*.agentbridge-backup-*`）。
 
+**图形化方式（v0.2.0）**：在 AgentBridge Manager 的「项目」页选择 Supervisor 与 Worker 后点击「注册 MCP」，效果等同于运行本脚本并加上 `-Project <项目 ID> -Force`。注册的命令多了 `--project <id>`，该 MCP Server 只能派发给项目的 Worker，见 [manager.md](manager.md)。脚本参数 `-Project` 也可以手动使用。
+
 ## Supervisor 兼容性与 Worker 兼容性是两回事
 
 | Agent | 作为 Supervisor | 作为 Worker |

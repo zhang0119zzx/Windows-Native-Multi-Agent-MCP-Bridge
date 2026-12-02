@@ -1,0 +1,45 @@
+{% from "_macros.html" import icon %}<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}AgentBridge Manager{% endblock %} · AgentBridge Manager</title>
+<link rel="stylesheet" href="/static/manager.css">
+<script src="/static/manager.js" defer></script>
+</head>
+<body{% block body_attrs %}{% endblock %}>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8"><circle cx="12" cy="5.5" r="2.2"/><circle cx="5.5" cy="18" r="2.2"/><circle cx="18.5" cy="18" r="2.2"/><path d="M12 7.7v3.8M12 11.5l-5 4.7M12 11.5l5 4.7"/></svg></div>
+      <div>
+        <div class="brand-name">AgentBridge Manager</div>
+        <div class="brand-sub">Windows Native Multi-Agent Bridge</div>
+      </div>
+    </div>
+    <div class="topbar-right">v{{ version }}<br><span class="small">配置：{{ config_state.path }}</span></div>
+  </header>
+  <div class="layout">
+    <nav class="sidebar">
+      {% for key, href, label in nav %}
+      <a href="{{ href }}" class="{{ 'active' if key == active else '' }}">{{ icon(key) }}<span>{{ label }}</span></a>
+      {% endfor %}
+    </nav>
+    <main class="content">
+      {% if flash %}<div class="alert alert-{{ flash[0] }}">{{ flash[1] }}</div>{% endif %}
+      {% if config_state.error %}
+      <div class="alert alert-error"><strong>配置文件无效，MCP Server 将无法启动：</strong><pre>{{ config_state.error }}</pre>
+        可在 <a href="/settings">设置</a> 中从备份恢复，或手动修改 <code>{{ config_state.path }}</code>。</div>
+      {% endif %}
+      {% if stale_instances %}
+      <div class="alert alert-warn">{{ stale_instances|length }} 个运行中的 MCP Server 实例仍在使用保存前的配置
+        （{% for i in stale_instances %}{{ i.supervisor or "无 Supervisor" }}{% if i.project %}/{{ i.project }}{% endif %} PID {{ i.pid }}{% if not loop.last %}，{% endif %}{% endfor %}）。
+        {{ restart_note }}</div>
+      {% endif %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+  <div class="footer-note">Manager 只修改配置并读取任务记录，不替代 Supervisor 做需求分析、任务拆分或代码审查。关闭 Manager 不影响 MCP Server 和正在运行的任务。</div>
+</div>
+</body>
+</html>

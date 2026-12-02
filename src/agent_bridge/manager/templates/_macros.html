@@ -1,0 +1,62 @@
+{% macro csrf_field() -%}
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="_back" value="{{ full_path }}">
+{%- endmacro %}
+
+{% macro icon(name) -%}
+{%- if name == "overview" -%}
+<svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>
+{%- elif name == "agents" -%}
+<svg viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4M9 13.5h.01M15 13.5h.01"/></svg>
+{%- elif name == "projects" -%}
+<svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>
+{%- elif name == "tasks" -%}
+<svg viewBox="0 0 24 24"><path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01"/></svg>
+{%- elif name == "security" -%}
+<svg viewBox="0 0 24 24"><path d="M12 3.5l7.5 2.8v5.6c0 4.3-3.2 8-7.5 8.8-4.3-.8-7.5-4.5-7.5-8.8V6.3z"/><path d="M9 12l2 2 4-4"/></svg>
+{%- elif name == "settings" -%}
+<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M2.5 12h3M18.5 12h3M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1"/></svg>
+{%- elif name == "folder" -%}
+<svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro status_badge(status) -%}
+<span class="badge s-{{ status }}">{{ STATUS_LABELS.get(status, status) }}</span>
+{%- endmacro %}
+
+{% macro health_badge(h) -%}
+{%- if not h -%}<span class="badge b-muted">未检查</span>
+{%- elif h.status == "ok" -%}<span class="badge b-ok">可用</span>
+{%- elif h.status == "disabled" -%}<span class="badge b-muted">已禁用</span>
+{%- elif h.status == "not_installed" -%}<span class="badge b-bad">未安装</span>
+{%- elif h.status == "auth_required" -%}<span class="badge b-warn">需要登录</span>
+{%- elif h.status == "config_error" -%}<span class="badge b-bad">配置错误</span>
+{%- else -%}<span class="badge b-bad">{{ h.status }}</span>{%- endif -%}
+{%- endmacro %}
+
+{% macro login_badge(h) -%}
+{%- if not h or h.status in ("disabled", "not_installed", "config_error") -%}<span class="badge b-muted">—</span>
+{%- elif h.get("authenticated") is sameas true -%}<span class="badge b-ok">已登录</span>
+{%- elif h.get("authenticated") is sameas false -%}<span class="badge b-warn">未登录</span>
+{%- else -%}<span class="badge b-muted" title="该 CLI 没有不消耗额度的登录检测命令">未知</span>{%- endif -%}
+{%- endmacro %}
+
+{% macro yesno(value, yes="是", no="否") -%}
+{%- if value is sameas true -%}<span class="badge b-ok">{{ yes }}</span>
+{%- elif value is sameas false -%}<span class="badge b-muted">{{ no }}</span>
+{%- else -%}<span class="badge b-muted">未知</span>{%- endif -%}
+{%- endmacro %}
+
+{% macro sandbox_badge(sb) -%}
+{%- if not sb or sb.available is none -%}<span class="badge b-muted">未知</span>
+{%- elif sb.available -%}<span class="badge b-ok">可用</span>
+{%- else -%}<span class="badge b-warn">不可用</span>{%- endif -%}
+{%- endmacro %}
+
+{% macro instance_state(state) -%}
+{%- if state == "current" -%}<span class="badge b-ok">已加载当前配置</span>
+{%- elif state == "stale" -%}<span class="badge b-warn">使用旧配置，需重启</span>
+{%- elif state == "other_file" -%}<span class="badge b-muted">使用其他配置文件</span>
+{%- else -%}<span class="badge b-muted">未知（旧版本实例）</span>{%- endif -%}
+{%- endmacro %}

@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field with context %}
+{% block title %}设置{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>系统设置</h1><div class="sub">Settings：只包含已有配置支持的常用参数。保存前自动备份并校验；保存不会中断运行中的任务。</div></div>
+  <form method="post" action="/settings/reload" class="inline-form">{{ csrf_field() }}<button class="btn">重新加载配置</button></form>
+</div>
+
+{% if c %}
+<div class="grid grid-2">
+  <div class="card">
+    <h2>可编辑（写入配置文件）</h2>
+    <form method="post" action="/settings">{{ csrf_field() }}
+      <label class="field"><span>全局最大并发任务数 <code>[bridge].max_concurrent_tasks</code>（1–32，每个 MCP Server 实例）</span>
+        <input type="number" name="max_concurrent_tasks" min="1" max="32" value="{{ c.bridge.max_concurrent_tasks }}"></label>
+      <label class="field"><span>默认任务超时（秒） <code>[bridge].default_timeout_seconds</code>（≥ 10，不超过 max_timeout_seconds = {{ c.bridge.max_timeout_seconds }}）</span>
+        <input type="number" name="default_timeout_seconds" min="10" max="{{ c.bridge.max_timeout_seconds }}" value="{{ c.bridge.default_timeout_seconds }}"></label>
+      <label class="field"><span>数据目录 <code>[bridge].data_dir</code>（留空 = %LOCALAPPDATA%\AgentBridge）</span>
+        <input type="text" name="data_dir" value="{{ saved_data_dir or '' }}"></label>
+      <label class="field"><span>Worktree 根目录 <code>[workspace].root</code>（留空 = &lt;数据目录&gt;\worktrees）</span>
+        <input type="text" name="worktree_root" value="{{ saved_root or '' }}"></label>
+      <label class="check"><input type="checkbox" name="auto_cleanup" {{ 'checked' if c.workspace.auto_cleanup else '' }}>
+        <span>Worktree 自动清理 <code>[workspace].auto_cleanup</code>：自动删除「没有任何修改」的任务 worktree 与分支</span></label>
+      <label class="field"><span>Manager 监听端口 <code>[manager].port</code>（只监听 127.0.0.1）</span>
+        <input type="number" name="port" min="1024" max="65535" value="{{ c.manager.port }}"></label>
+      <div class="row"><button class="btn btn-primary">保存</button></div>
+    </form>
+    <div class="section-sep"></div>
+    <form method="post" action="/settings/reset" data-confirm="把以上参数恢复为默认值？（会先备份当前配置；Agent 与项目配置不受影响）">{{ csrf_field() }}
+      <button class="btn btn-danger btn-sm">恢复默认值</button>
+      <span class="help">并发 {{ defaults.max_concurrent_tasks }}、超时 {{ defaults.default_timeout_seconds }} 秒、数据目录与 Worktree 根目录使用默认位置、不自动清理、端口 {{ defaults.port }}</span>
+    </form>
+  </div>
+
+  <div>
+    <div class="card">
+      <h2>生效方式</h2>
+      <table class="small">
+        <tr><td>并发数、超时、自动清理、Worktree 根目录</td><td>新启动的 MCP Server 实例生效；运行中的 MCP Server 需重启；运行中的任务不受影响</td></tr>
+        <tr><td>数据目录</td><td>影响未通过 <code>--data-dir</code> 指定目录的 MCP Server 与下次启动的 Manager。已注册的 MCP 启动参数显式包含 <code>--data-dir</code>，需在项目页点击「更新 MCP 注册」。历史任务不会迁移</td></tr>
+        <tr><td>Worktree 根目录</td><td>修改后，旧根目录下的 worktree 不能再通过 cleanup 删除（安全检查只允许删除根目录内的路径），请先清理</td></tr>
+        <tr><td>Manager 端口</td><td>重启 Manager 后生效</td></tr>
+      </table>
+    </div>
+    <div class="card">
+      <h2>当前生效值（只读）</h2>
+      <div class="kv small">
+        <div>配置文件</div><div class="mono break">{{ config_state.path }}{% if not config_state.exists %}（尚未创建，使用内置默认；首次保存时创建）{% endif %}</div>
+        <div>Manager 数据目录</div><div class="mono break">{{ manager_data_dir }}</div>
+        <div>日志目录</div><div class="mono break">{{ manager_data_dir }}\logs（由数据目录决定，不可单独配置）</div>
+        <div>数据库</div><div class="mono break">{{ manager_data_dir }}\agent_bridge.sqlite</div>
+        <div>Worktree 根目录</div><div class="mono break">{{ c.worktrees_path }}</div>
+        <div>Manager 地址</div><div class="mono">http://127.0.0.1:{{ port }}/</div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="card-head"><h2>配置文件备份</h2>
+    <form method="post" action="/settings/backup" class="inline-form">{{ csrf_field() }}<button class="btn btn-sm">立即备份</button></form></div>
+  <p class="help">每次保存前自动备份为 <code>agents.toml.agentbridge-backup-&lt;时间&gt;</code>，保留最近 30 个。恢复前会先备份当前文件。</p>
+  {% if backups %}
+  <table>
+    <tr><th>文件</th><th>时间</th><th>大小</th><th></th></tr>
+    {% for b in backups[:15] %}
+    <tr><td class="mono small">{{ b.name }}</td><td class="small">{{ b.time }}</td><td class="small">{{ b.size }} B</td>
+      <td><form method="post" action="/settings/restore" class="inline-form" data-confirm="用 {{ b.name }} 覆盖当前配置文件？（当前文件会先备份）">{{ csrf_field() }}
+        <input type="hidden" name="name" value="{{ b.name }}"><button class="btn btn-sm">恢复</button></form></td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted small">还没有备份。</p>{% endif %}
+</div>
+{% endblock %}

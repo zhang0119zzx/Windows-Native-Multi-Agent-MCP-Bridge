@@ -1,14 +1,16 @@
 [project]
 name = "agent-bridge"
-version = "0.1.0"
+version = "0.2.0"
 description = "Windows-native MCP bridge that lets one coding agent dispatch tasks to other coding agents through their official headless CLIs."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 dependencies = [
+    "jinja2>=3.1",
     "mcp>=2.3,<3",
     "pydantic>=2.12,<3",
     "pywin32>=311; sys_platform == 'win32'",
+    "tomlkit>=0.13",
 ]
 
 [project.scripts]

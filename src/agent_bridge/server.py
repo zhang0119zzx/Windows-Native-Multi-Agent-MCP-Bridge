@@ -27,11 +27,11 @@ from pydantic import ValidationError
 
 from . import __version__
 from .adapters.registry import AgentRegistry
-from .config import AGENT_ID_RE, BridgeConfig, load_config
+from .config import AGENT_ID_RE, PROJECT_ID_RE, BridgeConfig, load_config
 from .errors import BridgeError
 from .models import TaskSpec
 from .scheduler.manager import TaskManager
-from .security.permissions import ENV_SUPERVISOR
+from .security.permissions import ENV_PROJECT, ENV_SUPERVISOR
 from .storage.sqlite import Storage
 
 log = logging.getLogger("agent_bridge")
@@ -67,12 +67,12 @@ def setup_logging(config: BridgeConfig, level: str) -> None:
 class App:
     """Holds the long-lived objects; created before the MCP loop, started in the lifespan."""
 
-    def __init__(self, config: BridgeConfig, supervisor: str | None) -> None:
+    def __init__(self, config: BridgeConfig, supervisor: str | None, project: str | None = None) -> None:
         self.config = config
         self.supervisor = supervisor
         self.storage = Storage(config.db_path)
         self.registry = AgentRegistry(config)
-        self.manager = TaskManager(config, self.storage, self.registry, supervisor=supervisor)
+        self.manager = TaskManager(config, self.storage, self.registry, supervisor=supervisor, project=project)
 
 
 async def _call(fn: Callable[[], Awaitable[Any]] | Callable[[], Any]) -> Any:
@@ -93,8 +93,10 @@ def build_server(app: App) -> MCPServer:
     @asynccontextmanager
     async def lifespan(_server: MCPServer) -> AsyncIterator[None]:
         recovered = await app.manager.start()
-        log.info("AgentBridge %s started (supervisor=%s, instance=%s, recovered=%d)",
-                 __version__, app.supervisor, app.manager.instance_id, len(recovered))
+        log.info("AgentBridge %s started (supervisor=%s, project=%s, instance=%s, recovered=%d)",
+                 __version__, app.supervisor, app.manager.project_id, app.manager.instance_id, len(recovered))
+        for warning in app.manager.project_warnings():
+            log.warning("%s", warning)
         try:
             yield None
         finally:
@@ -134,7 +136,7 @@ def build_server(app: App) -> MCPServer:
         """Start one task on a worker agent and return its task_id immediately (status 'queued').
         repository: absolute path of a local git repo. Write profiles always get an isolated git worktree
         on branch agent/<task_id>. allowed_paths is guidance plus post-run audit, not access control.
-        permission_profile defaults to the configured default (read_only)."""
+        permission_profile defaults to the project's default, else the global default (see list_agents)."""
         spec = TaskSpec(
             agent=agent, title=title, prompt=prompt, repository=repository, base_ref=base_ref,
             workspace_mode=workspace_mode, allowed_paths=allowed_paths or [],
@@ -231,6 +233,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="agent-bridge", description="AgentBridge MCP server")
     parser.add_argument("command", nargs="?", choices=["serve", "doctor", "selftest"], default="serve")
     parser.add_argument("--supervisor", help="agent ID of the MCP client that launches this server (e.g. codex)")
+    parser.add_argument("--project", help="project ID from [projects]: only its workers can receive tasks")
     parser.add_argument("--config", help="path of agents.toml")
     parser.add_argument("--data-dir", help="runtime data directory (database, logs, worktrees)")
     parser.add_argument("--log-level", default=os.environ.get("AGENT_BRIDGE_LOG_LEVEL", "INFO"))
@@ -254,7 +257,8 @@ async def _selftest(args: argparse.Namespace) -> dict[str, Any]:
     from mcp.client.stdio import StdioServerParameters
 
     server_args = ["-m", "agent_bridge.server", "serve"]
-    for flag, value in (("--supervisor", args.supervisor), ("--config", args.config), ("--data-dir", args.data_dir)):
+    for flag, value in (("--supervisor", args.supervisor), ("--project", args.project), ("--config", args.config),
+                        ("--data-dir", args.data_dir)):
         if value:
             server_args += [flag, value]
     params = StdioServerParameters(command=sys.executable, args=server_args, env=dict(os.environ))
@@ -276,10 +280,22 @@ async def _selftest(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = _parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["manager"]:
+        # The Manager (web UI) is a separate, optional process; import it lazily so the MCP
+        # server never loads the web stack.
+        from .manager.cli import main as manager_main
+
+        manager_main(raw[1:])
+        return
+    args = _parse_args(raw)
     supervisor = args.supervisor or os.environ.get(ENV_SUPERVISOR) or None
     if supervisor and not AGENT_ID_RE.match(supervisor):
         print(f"invalid --supervisor {supervisor!r}", file=sys.stderr)
+        raise SystemExit(2)
+    project = args.project or os.environ.get(ENV_PROJECT) or None
+    if project and not PROJECT_ID_RE.match(project):
+        print(f"invalid --project {project!r}", file=sys.stderr)
         raise SystemExit(2)
     try:
         config = load_config(args.config, args.data_dir)
@@ -293,7 +309,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
         return
 
-    app = App(config, supervisor)
+    app = App(config, supervisor, project)
 
     if args.command == "doctor":
         report = asyncio.run(_doctor(app))

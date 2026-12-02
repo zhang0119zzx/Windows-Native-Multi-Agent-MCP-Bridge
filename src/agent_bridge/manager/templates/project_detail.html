@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field, icon, sandbox_badge with context %}
+{% block title %}{{ p.display_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>项目配置</h1><div class="sub"><a href="/projects">项目</a> / {{ p.display_name }}（{{ pid }}）</div></div>
+</div>
+
+<div class="card">
+  <div class="muted small">Project Workspace</div>
+  <div class="pathbox">{{ icon("folder") }}<span>{{ p.path }}</span></div>
+  <div class="small muted">
+    {% if git.ok %}Git：分支 <code>{{ git.branch }}</code> · HEAD <code>{{ git.head or "—" }}</code> ·
+      {% if git.dirty %}<span class="badge b-warn">{{ git.dirty }} 个未提交文件</span>{% else %}<span class="badge b-ok">工作区干净</span>{% endif %}
+    {% else %}<span class="badge b-bad">Git 状态不可用</span> {{ git.error }}{% endif %}
+  </div>
+</div>
+
+<div class="grid grid-2">
+<div>
+  <form method="post" action="/projects/{{ pid }}" id="project-form">{{ csrf_field() }}
+  <div class="card">
+    <label class="field"><span>显示名称</span><input type="text" name="name" value="{{ p.name or '' }}"></label>
+    <div class="section-sep"></div>
+    <label class="field"><span>Supervisor</span>
+      <select name="supervisor">
+        <option value="">（未选择）</option>
+        {% for s in supervisors %}
+          {% if s.client %}<option value="{{ s.id }}" {{ 'selected' if s.id == p.supervisor else '' }}>{{ s.id }}（MCP Client：{{ CLIENTS[s.client].label }}）</option>
+          {% else %}<option value="{{ s.id }}" disabled>{{ s.id }}（MCP Client 注册方式未接入）</option>{% endif %}
+        {% endfor %}
+      </select></label>
+    <p class="help">Supervisor 只决定把 agent-bridge 注册到哪个 MCP Client 的项目配置中，以及它以什么身份启动。选择 Supervisor 不会启动对应的 IDE 或 Agent 会话。</p>
+    <div class="section-sep"></div>
+    <div class="muted small">Worker Agents（Supervisor 不能同时是 Worker）</div>
+    {% for w in workers %}
+      <label class="check"><input type="checkbox" name="workers" value="{{ w.id }}" {{ 'checked' if w.id in p.workers else '' }} {{ 'disabled' if not w.ok else '' }}>
+        {{ w.id }}{% if not w.enabled %} <span class="badge b-muted">已禁用</span>{% endif %}{% if not w.ok %} <span class="badge b-bad">Adapter 错误</span>{% endif %}
+        {% if w.id == p.supervisor %} <span class="badge b-warn">当前 Supervisor</span>{% endif %}</label>
+    {% endfor %}
+    <p class="help">该项目的 MCP Server 只会把任务派发给勾选的 Worker，其他 Agent 返回 <code>worker_not_allowed</code>。</p>
+    <div class="section-sep"></div>
+    <label class="field"><span>默认权限（任务未指定 permission_profile 时）</span>
+      <select name="default_permission_profile">
+        <option value="">使用全局默认（{{ global_profile }}）</option>
+        {% for prof in PROFILES %}<option value="{{ prof }}" {{ 'selected' if prof == p.default_permission_profile else '' }}>{{ PROFILE_LABELS[prof] }}</option>{% endfor %}
+      </select></label>
+  </div>
+  </form>
+
+  {% for n in sandbox_notes %}
+  <div class="card">
+    <h2>{{ n.agent }} Sandbox</h2>
+    <p>{{ sandbox_badge(n.sandbox) }} {{ windows.product }} {{ windows.display_version or "" }} · {{ n.sandbox.detail }}</p>
+    <div class="row"><span>{{ n.option.label }}</span><span class="spacer"></span>
+      {% if n.option.value %}<span class="badge b-warn">已开启</span>{% else %}<span class="badge b-muted">已关闭（默认）</span>{% endif %}</div>
+    <p class="help">restricted_exec 当前模式：{{ n.mode }}。这是 Agent 的全局设置（影响所有项目），在 <a href="/security">权限</a> 页面修改。</p>
+  </div>
+  {% endfor %}
+
+  <div class="actions">
+    <button class="btn btn-primary btn-wide" form="project-form">保存配置</button>
+    {% if sup_client %}
+    <form method="post" action="/projects/{{ pid }}/register" class="inline-form" data-busy="注册中…">{{ csrf_field() }}
+      <button class="btn btn-wide" {{ 'disabled' if script_problem else '' }}>{{ '更新 MCP 注册' if sup_registered else '注册 MCP' }}（{{ CLIENTS[sup_client].label }}）</button></form>
+    {% else %}
+    <button class="btn btn-wide" disabled>注册 MCP（先选择 Supervisor 并保存）</button>
+    {% endif %}
+  </div>
+  {% if script_problem %}<p class="help"><span class="badge b-bad">无法注册</span> {{ script_problem }}</p>{% endif %}
+  <p class="help">注册调用 <code>scripts\register-mcp.ps1 -Scope workspace</code>：先备份目标文件，只增删 agent-bridge 一项，保留其他 MCP Server。</p>
+</div>
+
+<div>
+  <div class="card">
+    <h2>MCP 注册状态（项目级）</h2>
+    <table class="fixed">
+      <colgroup><col class="col-client"><col><col class="col-action"></colgroup>
+      <tr><th>MCP Client</th><th>状态</th><th></th></tr>
+      {% for reg in registrations %}{% set st = reg.status %}
+      <tr>
+        <td><strong>{{ reg.spec.label }}</strong>{% if reg.is_supervisor_client %} <span class="badge b-info">当前 Supervisor</span>{% endif %}
+          <div class="small mono muted">{{ reg.spec.rel_path }}</div></td>
+        <td>{% if st.error %}<span class="badge b-bad">解析失败</span><div class="small">{{ st.error }}</div>
+          {% elif not st.registered %}<span class="badge b-muted">未注册</span>
+          {% elif not reg.is_supervisor_client %}<span class="badge b-info">已注册（Supervisor：{{ st.values.get("supervisor") or "未设置" }}）</span>
+            <div class="small">{% if st.values.get("project") %}项目 {{ st.values.get("project") }}{% else %}未限定项目：该 Server 可以派发给除自己以外的所有 Agent{% endif %}</div>
+            {% if st.mismatches %}<ul class="small">{% for m in st.mismatches %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
+          {% elif not st.mismatches %}<span class="badge b-ok">已注册，参数一致</span>
+          {% else %}<span class="badge b-warn">已注册，需要更新</span><ul class="small">{% for m in st.mismatches %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
+          {% if reg.trust %}<div class="small">Codex 信任状态：{% if reg.trust == "trusted" %}<span class="badge b-ok">trusted</span>{% else %}<span class="badge b-warn">{{ reg.trust }}</span> 请在 Codex 中打开并信任此项目（Manager 不会替你信任）{% endif %}</div>{% endif %}
+        </td>
+        <td class="nowrap">{% if st.registered %}
+          <form method="post" action="/projects/{{ pid }}/unregister" class="inline-form" data-busy="卸载中…"
+                data-confirm="从 {{ reg.spec.rel_path }} 删除 agent-bridge？（会先备份；其他 MCP Server 不受影响）">{{ csrf_field() }}
+            <input type="hidden" name="client" value="{{ reg.client }}"><button class="btn btn-sm btn-danger" {{ 'disabled' if script_problem else '' }}>卸载</button></form>{% endif %}</td>
+      </tr>
+      {% if st.registered %}<tr><td colspan="3"><div class="small muted">实际启动参数</div><pre class="block small">{{ st.command_line }}</pre></td></tr>{% endif %}
+      {% endfor %}
+    </table>
+    {% if sup_client %}
+    <p class="help">{{ CLIENTS[sup_client].reload_hint }}{% for note in CLIENTS[sup_client].notes %}<br>{{ note }}{% endfor %}</p>
+    {% endif %}
+    <p class="help">修改 Worker 或默认权限后不需要重新注册（启动参数只含 <code>--project {{ pid }}</code>），但运行中的 MCP Server 需重启才会读取新配置。</p>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>Supervisor Prompt</h2><button class="btn btn-sm" type="button" data-copy="#supervisor-prompt">复制</button></div>
+    <textarea id="supervisor-prompt" rows="14" readonly>{{ prompt }}</textarea>
+    <p class="help">放置位置：{{ placement }}。Manager 不会写入项目文件。</p>
+  </div>
+
+  <div class="card">
+    <h2>删除项目</h2>
+    <p class="small">只从 AgentBridge 配置中删除 <code>[projects.{{ pid }}]</code>，不删除仓库文件。仍有 agent-bridge 注册时需要先卸载。</p>
+    <form method="post" action="/projects/{{ pid }}/delete" data-confirm="从配置中删除项目 {{ p.display_name }}？（仓库文件不受影响）">{{ csrf_field() }}
+      <button class="btn btn-danger">删除项目</button></form>
+  </div>
+</div>
+</div>
+{% endblock %}
