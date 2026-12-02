@@ -80,7 +80,7 @@ def test_codex_exit_zero_without_turn_completed_is_error() -> None:
 async def test_codex_command_building(monkeypatch) -> None:
     a = _adapter(CodexAdapter, model="gpt-x")
 
-    async def fake_guard(_exe):
+    async def fake_guard(_exe, _cwd=None):
         return ["-c", "mcp_servers.agent-bridge.enabled=false"]
 
     monkeypatch.setattr(a, "_recursion_guard_args", fake_guard)
@@ -150,7 +150,76 @@ async def test_antigravity_command_uses_stream_json_stdin() -> None:
     assert ["--mode", "accept-edits"] == spec.args[spec.args.index("--mode"):spec.args.index("--mode") + 2]
     assert "--conversation" in spec.args and "-p" not in spec.args
     msg = json.loads(spec.stdin.decode())
-    assert msg == {"event": "user", "message": {"content": 'say "hi" & /model'}}
+    assert msg["event"] == "user" and msg["message"]["content"].startswith('say "hi" & /model')
+
+
+def test_antigravity_real_quota_sample_is_classified() -> None:
+    """REAL output captured from agy 1.5.22 on this machine (Google account quota exhausted)."""
+    a = _adapter(AntigravityAdapter)
+    state, events = _feed(a, (FIX / "antigravity_real_quota_exhausted.jsonl").read_text(encoding="utf-8").splitlines())
+    for line in (FIX / "antigravity_real_quota_exhausted.stderr.txt").read_text(encoding="utf-8").splitlines():
+        events += a.parse_stderr_line(line, state)
+    assert state.session_id == "75a21494-2f8a-4100-b841-4098502618a0"
+    assert "step:error_message" not in state.unknown_types
+    outcome = a.finalize(state, 3)
+    assert outcome.agent_status == "error" and outcome.failure_kind == FailureKind.QUOTA_EXCEEDED
+    assert any(e.event_type == "agent.error" and "RESOURCE_EXHAUSTED" in e.payload["message"] for e in events)
+
+
+def test_antigravity_real_success_sample() -> None:
+    """REAL output captured from agy 1.5.22 (successful one-word answer)."""
+    a = _adapter(AntigravityAdapter)
+    state, events = _feed(a, (FIX / "antigravity_real_success.jsonl").read_text(encoding="utf-8").splitlines())
+    outcome = a.finalize(state, 0)
+    assert outcome.agent_status == "success" and outcome.summary.strip() == "AGENTBRIDGE_OK"
+    assert outcome.session_id == "820b9328-7e46-4487-8334-654a50ce7f1e"
+    assert [e.event_type for e in events].count("agent.message") == 1
+
+
+def test_antigravity_real_denied_command_is_not_success() -> None:
+    """REAL output: agy reported SUCCESS with an empty response after headless auto-denied a shell command."""
+    a = _adapter(AntigravityAdapter)
+    state, events = _feed(a, (FIX / "antigravity_real_denied_command.jsonl").read_text(encoding="utf-8").splitlines())
+    for line in (FIX / "antigravity_real_denied_command.stderr.txt").read_text(encoding="utf-8").splitlines():
+        events += a.parse_stderr_line(line, state)
+    kinds = [e.event_type for e in events]
+    assert "agent.permission_required" in kinds
+    assert kinds.count("agent.tool_result") == 2  # read_file DONE + run_command ERROR
+    outcome = a.finalize(state, 0)
+    assert outcome.agent_status == "error" and outcome.failure_kind == FailureKind.PERMISSION_DENIED
+    assert "Bash" in outcome.error_message
+
+
+async def test_antigravity_prompt_note_about_shell() -> None:
+    req = RunRequest(task_id="t", agent_id="x", prompt="# task", cwd=Path("D:/w"), permission_profile="workspace_write")
+    msg = json.loads((await _adapter(AntigravityAdapter).build_command(req, EXE)).stdin.decode())
+    assert "write_to_file" in msg["message"]["content"]
+    custom = _adapter(AntigravityAdapter, permission_args={"workspace_write": ["--mode", "accept-edits", "--settings", "x.json"]})
+    msg = json.loads((await custom.build_command(req, EXE)).stdin.decode())
+    assert msg["message"]["content"] == "# task"
+    req.permission_profile = "restricted_exec"
+    msg = json.loads((await _adapter(AntigravityAdapter).build_command(req, EXE)).stdin.decode())
+    assert msg["message"]["content"] == "# task"
+
+
+def test_kiro_real_not_logged_in_sample() -> None:
+    """REAL output captured from kiro-cli 3.8.1 on this machine before login."""
+    a = _adapter(KiroAdapter)
+    state, events = _feed(a, (FIX / "kiro_real_not_logged_in.jsonl").read_text(encoding="utf-8").splitlines())
+    outcome = a.finalize(state, 1)
+    assert outcome.agent_status == "error" and outcome.failure_kind == FailureKind.AUTH_REQUIRED
+    assert events[0].payload["stage"] == "auth"
+
+
+def test_fallback_executable_used_only_when_not_configured(tmp_path: Path, monkeypatch) -> None:
+    exe = tmp_path / "Kiro-Cli" / "kiro-cli.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"MZ")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert _adapter(KiroAdapter).resolve().path == str(exe.resolve())
+    assert _adapter(KiroAdapter, executable="kiro-cli").resolve() is not None
+    assert _adapter(KiroAdapter, executable=str(tmp_path / "other.exe")).resolve() is None
 
 
 def test_antigravity_stderr_permission_notice() -> None:

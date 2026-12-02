@@ -1,0 +1,3 @@
+warning: --mode plan has no effect while slash command expansion is disabled.
+error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h58m56s.
+AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h58m56s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":true,"error_id":"d1a33700-c7d2-4793-8e45-a9420e0f80c5-1"}

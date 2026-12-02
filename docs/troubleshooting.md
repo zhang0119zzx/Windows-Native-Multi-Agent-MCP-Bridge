@@ -6,7 +6,11 @@
 | --- | --- |
 | codex `config_error: unknown variant 'ultra'` | PATH 上的 npm `codex` 比 `~/.codex/config.toml` 旧。把 `[agents.codex].executable` 设为 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`（桌面版内置 CLI），或升级 npm 版 |
 | `not_installed` | CLI 不在 PATH。设置 `executable` 为绝对路径；注意 MCP Client 启动的进程可能与你的终端 PATH 不同 |
-| `auth_required` | 在终端里登录一次：`codex login` / `kiro-cli login` / 运行 `agy` |
+| `auth_required` | 在终端里登录一次：`codex login` / `kiro-cli login` / 运行 `agy`。kiro-cli 不共享 Kiro IDE 的登录 |
+| Antigravity 任务 `failed`，`permission_denied`，提到 `Bash` | agy headless 自动拒绝了 Shell 命令，Worker 没有产出就结束。`read_only`/`workspace_write` 下 Adapter 已提示 Worker 只用文件工具；仍需要命令时改用 `restricted_exec`，或在 `[agents.antigravity.permission_args]` 中用 `--settings` 增加 `command(...)` 允许规则 |
+| Codex Worker 报告"找不到 Python / 测试未运行" | Codex Windows 沙箱看不到用户安装的工具。由 Supervisor 在 worktree 中运行测试 |
+| Codex 项目级 `.codex/config.toml` 不生效 | 只对可信项目加载。在 Codex 中打开项目并信任一次，然后在项目目录运行 `codex mcp list` 确认 |
+| 刚安装的 CLI 在 IDE 里显示 `not_installed` | 已打开的 IDE 保留旧 PATH。Adapter 会回退到官方安装位置；若安装在别处，在配置中写绝对路径 |
 | 任务 `failed`，`failure_kind=quota_exceeded` | Agent 账户额度用尽或被限流，等待恢复或换 Worker |
 | `[unsafe_argument]` | 入口是 `.cmd/.bat` 且参数含 `" % ! ^ & \| < >`。改用真实 `.exe` 路径 |
 | `[shared_write_forbidden]` | 写任务必须使用 `workspace_mode="worktree"` |

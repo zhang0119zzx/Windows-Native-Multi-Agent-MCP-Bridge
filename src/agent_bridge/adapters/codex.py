@@ -34,6 +34,7 @@ _SAFE_SERVER_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 class CodexAdapter(BaseAgentAdapter):
     adapter_name = "codex"
     default_executable = "codex"
+    fallback_executables = [r"%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe"]
     default_permission_args = {
         "read_only": ["-c", "sandbox_mode=read-only", "-c", "approval_policy=never"],
         "workspace_write": ["-c", "sandbox_mode=workspace-write", "-c", "approval_policy=never"],
@@ -85,11 +86,12 @@ class CodexAdapter(BaseAgentAdapter):
             return None, "`codex login status` timed out"
         return False, text[:300] or "not logged in (run `codex login`)"
 
-    async def _recursion_guard_args(self, exe: ResolvedExecutable) -> list[str]:
+    async def _recursion_guard_args(self, exe: ResolvedExecutable, cwd=None) -> list[str]:
         if not self.config.options.get("disable_bridge_mcp", True):
             return []
         try:
-            code, out, _ = await run_simple(exe, ["mcp", "list", "--json"], timeout=20)
+            # Run in the worker's directory so project-scoped .codex/config.toml servers are listed too.
+            code, out, _ = await run_simple(exe, ["mcp", "list", "--json"], cwd=cwd, timeout=20)
             servers = json.loads(out) if code == 0 and out else []
         except Exception as exc:  # noqa: BLE001
             log.warning("codex mcp list failed: %s", exc)
@@ -118,7 +120,7 @@ class CodexAdapter(BaseAgentAdapter):
         model = request.model or self.config.model
         if model:
             args += ["-m", model]
-        args += await self._recursion_guard_args(exe)
+        args += await self._recursion_guard_args(exe, request.cwd)
         args += list(self.config.extra_args)
         args.append("-")  # read the prompt from stdin
         return CommandSpec(args=args, stdin=request.prompt.encode("utf-8"))

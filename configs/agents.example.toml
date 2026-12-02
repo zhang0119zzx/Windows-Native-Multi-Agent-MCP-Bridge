@@ -34,6 +34,7 @@ max_concurrent_tasks = 1
 [agents.kiro]
 enabled = true
 adapter = "kiro"
+# Not on PATH -> falls back to the official install location %LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe
 executable = "kiro-cli"
 max_concurrent_tasks = 1
 # options = { agent = "my-worker-agent" }   # passed as --agent
@@ -43,6 +44,7 @@ max_concurrent_tasks = 1
 [agents.antigravity]
 enabled = true
 adapter = "antigravity"
+# Not on PATH -> falls back to the official install location %LOCALAPPDATA%\agy\bin\agy.exe
 executable = "agy"
 max_concurrent_tasks = 1
 

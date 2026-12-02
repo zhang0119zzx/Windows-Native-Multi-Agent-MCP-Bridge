@@ -122,14 +122,32 @@ async def test_real_cancel_kills_process_tree(real_manager: TaskManager, agent: 
     assert not is_same_process_alive(pid, None)
 
 
-async def test_real_parallel_two_agents(real_manager: TaskManager, git_repo: Path) -> None:
+async def test_real_parallel_write_isolation(real_manager: TaskManager, git_repo: Path) -> None:
+    """Two real agents modify code at the same time; each sees only its own worktree."""
     if len(AGENTS) < 2:
         pytest.skip("needs at least two agents in AGENT_BRIDGE_REAL_AGENTS")
     a, b = AGENTS[:2]
-    prompt = "Reply with exactly the token AGENTBRIDGE_PARALLEL and nothing else. Do not run any tools."
-    ta = await real_manager.dispatch(TaskSpec(agent=a, title="p1", prompt=prompt, repository=str(git_repo), timeout_seconds=600))
-    tb = await real_manager.dispatch(TaskSpec(agent=b, title="p2", prompt=prompt, repository=str(git_repo), timeout_seconds=600))
-    sa, sb = await asyncio.gather(_wait(real_manager, ta["task_id"]), _wait(real_manager, tb["task_id"]))
-    assert sa["status"] == sb["status"] == "succeeded", (_explain(real_manager, ta["task_id"]), _explain(real_manager, tb["task_id"]))
-    ra, rb = real_manager.storage.get_task(ta["task_id"]), real_manager.storage.get_task(tb["task_id"])
+    specs = [
+        TaskSpec(
+            agent=agent, title=f"parallel write {agent}", repository=str(git_repo), permission_profile="workspace_write",
+            allowed_paths=[f"from_{agent}.txt"], timeout_seconds=900,
+            prompt=f"Create a file named from_{agent}.txt in the current directory containing exactly one line: {agent}. "
+                   "Do not modify any other file and do not run tests.",
+        )
+        for agent in (a, b)
+    ]
+    batch = await real_manager.dispatch_batch(specs)
+    assert batch["dispatched"] == 2, batch
+    ids = [r["task_id"] for r in batch["results"]]
+    states = await asyncio.gather(*(_wait(real_manager, t) for t in ids))
+    assert all(s["status"] == "succeeded" for s in states), [_explain(real_manager, t) for t in ids]
+    ra, rb = (real_manager.storage.get_task(t) for t in ids)
     assert ra.started_at < rb.finished_at and rb.started_at < ra.finished_at, "runs did not overlap"
+    assert ra.workspace != rb.workspace and ra.branch != rb.branch
+    for record, own, other in ((ra, a, b), (rb, b, a)):
+        result = await real_manager.result(record.task_id)
+        assert result["changed_files"] == [f"from_{own}.txt"], result
+        assert not (Path(record.workspace) / f"from_{other}.txt").exists()
+        diff = await real_manager.diff(record.task_id, "full", 0, 20_000, None)
+        assert f"+{own}" in diff["diff"]
+    assert not (git_repo / f"from_{a}.txt").exists() and not (git_repo / f"from_{b}.txt").exists()

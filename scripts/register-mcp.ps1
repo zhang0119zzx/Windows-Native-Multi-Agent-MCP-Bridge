@@ -6,7 +6,8 @@
   Never overwrites other MCP servers. Every file it edits is backed up first as
   <file>.agentbridge-backup-<timestamp>. An existing "agent-bridge" entry is left alone unless -Force.
 
-    codex        uses `codex mcp add/remove` (writes ~/.codex/config.toml)
+    codex        -Scope workspace: edits <Workspace>\.codex\config.toml (project scope, trusted projects only)
+                 -Scope user: uses `codex mcp add/remove` (writes ~/.codex/config.toml)
     kiro         edits ~/.kiro/settings/mcp.json (-Scope user) or <Workspace>\.kiro\settings\mcp.json
     antigravity  edits ~/.gemini/antigravity/mcp_config.json (override with -ConfigPath)
 
@@ -92,6 +93,51 @@ function Update-JsonConfig([string]$path, [bool]$withAutoApprove) {
     }
 }
 
+function ConvertTo-TomlString([string]$s) { '"' + ($s -replace '\\', '\\' -replace '"', '\"') + '"' }
+
+function Update-CodexProjectToml([string]$path) {
+    # Edits only the [mcp_servers.<ServerName>] table (and its sub-tables); everything else is kept verbatim.
+    $text = if (Test-Path $path) { [System.IO.File]::ReadAllText($path) } else { '' }
+    $nameRe = [regex]::Escape($ServerName)
+    $ownHeader = "^\s*\[\s*mcp_servers\.(?:$nameRe|`"$nameRe`")(?:\.[^\]]*)?\s*\]"
+    # Line-based removal: drop our table headers and every line up to the next foreign table header.
+    $kept = New-Object System.Collections.Generic.List[string]
+    $skipping = $false; $exists = $false
+    foreach ($line in ($text -split "\r?\n")) {
+        if ($line -match $ownHeader) { $skipping = $true; $exists = $true; continue }
+        if ($skipping -and $line -match '^\s*\[') { $skipping = $false }
+        if (-not $skipping) { $kept.Add($line) }
+    }
+    $base = ($kept -join "`n").TrimEnd()
+    if ($Uninstall) {
+        if (-not $exists) { Write-Host "'$ServerName' not present in $path; nothing to do"; return }
+        if ($PSCmdlet.ShouldProcess($path, "remove MCP server '$ServerName'")) {
+            Backup-File $path
+            Write-Utf8NoBom $path ($base + "`n")
+            Write-Host "removed '$ServerName' from $path"
+        }
+        return
+    }
+    if ($exists -and -not $Force) { Write-Host "'$ServerName' already registered in $path (use -Force to replace)"; return }
+    $argList = ($ServerArgs | ForEach-Object { ConvertTo-TomlString $_ }) -join ', '
+    $lines = @(
+        "[mcp_servers.$ServerName]",
+        "command = $(ConvertTo-TomlString $Py)",
+        "args = [$argList]",
+        'startup_timeout_sec = 30',
+        'tool_timeout_sec = 300'
+    )
+    foreach ($tool in $AutoApprove) { $lines += @('', "[mcp_servers.$ServerName.tools.$tool]", 'approval_mode = "approve"') }
+    if ($PSCmdlet.ShouldProcess($path, "register MCP server '$ServerName'")) {
+        Backup-File $path
+        if (-not $exists) { $base = $text.TrimEnd() }
+        $new = ($(if ($base) { "$base`n`n" } else { '' })) + ($lines -join "`n") + "`n"
+        Write-Utf8NoBom $path $new
+        Write-Host "registered '$ServerName' in $path"
+        Write-Host "note: Codex loads project .codex/config.toml only for trusted projects (trust the folder once in Codex)."
+    }
+}
+
 function Resolve-Codex {
     if ($CodexExecutable) { return $CodexExecutable }
     $bundled = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin\*\codex.exe') -ErrorAction SilentlyContinue |
@@ -104,6 +150,11 @@ function Resolve-Codex {
 
 switch ($Client) {
     'codex' {
+        if ($Scope -eq 'workspace') {
+            if (-not $Workspace) { throw '-Workspace is required with -Scope workspace' }
+            Update-CodexProjectToml (Join-Path $Workspace '.codex\config.toml')
+            break
+        }
         $codex = Resolve-Codex
         $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
         $cfgFile = Join-Path $codexHome 'config.toml'

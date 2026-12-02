@@ -8,7 +8,7 @@ AgentBridge 是一个本地 MCP Server。任何支持 MCP Client 的 Coding Agen
 - 每个 Worker 进程树放入 Windows Job Object：取消、超时、Bridge 崩溃时整棵进程树都会被终止。
 - Agent 类型、数量、主从角色均由配置和启动参数决定，没有硬编码。
 
-> 当前状态见 [docs/agent-compatibility.md](docs/agent-compatibility.md) 与 [docs/test-report.md](docs/test-report.md)：Codex 已在本机真实验证（错误路径与完整管道）；Kiro CLI 与 Antigravity CLI 尚未安装，相应 Adapter 依据官方文档实现，尚未真实验证。
+> 当前验证状态（哪些能力已用真实 Agent 验证、哪些仅依据文档实现）以 [docs/agent-compatibility.md](docs/agent-compatibility.md) 与 [docs/test-report.md](docs/test-report.md) 为准。
 
 ## 要求
 
@@ -16,8 +16,9 @@ AgentBridge 是一个本地 MCP Server。任何支持 MCP Client 的 Coding Agen
 - Python 3.12+、Git for Windows、[uv](https://docs.astral.sh/uv/)
 - 作为 Worker 的 Agent CLI 需已安装并登录：
   - Codex：Codex 桌面版内置的 `codex.exe`（推荐），或较新的 `codex` CLI
-  - Kiro：`kiro-cli`（`irm 'https://cli.kiro.dev/install.ps1' | iex`，然后 `kiro-cli login`）
-  - Antigravity：`agy`（`irm https://antigravity.google/cli/install.ps1 | iex`，然后运行一次 `agy` 登录）
+  - Kiro：`kiro-cli`（`irm 'https://cli.kiro.dev/install.ps1' | iex`，安装到 `%LOCALAPPDATA%\Kiro-Cli`，然后 `kiro-cli login`）。本机 Windows 10 21H2 上 3.8.1 可原生运行
+  - Antigravity：`agy`（`irm https://antigravity.google/cli/install.ps1 | iex`，安装到 `%LOCALAPPDATA%\agy\bin`）。已登录 Antigravity App 时直接复用该账户
+  - 安装后不在 PATH 上（例如 MCP Client 在安装前就已启动）也没关系：Adapter 会回退到上述官方安装位置
 
 ## 安装
 
@@ -36,15 +37,18 @@ scripts\doctor.ps1 -McpTest
 
 ## 注册到主 Agent
 
-主 Agent 的身份由启动参数 `--supervisor <agent_id>` 决定，注册脚本会自动填写。脚本先备份再合并配置，不覆盖其他 MCP Server。
+主 Agent 的身份由启动参数 `--supervisor <agent_id>` 决定，注册脚本会自动填写。脚本先备份再合并配置，不覆盖其他 MCP Server。推荐项目级配置：
 
 ```powershell
-scripts\register-mcp.ps1 -Client codex          # Codex 作为主 Agent
-scripts\register-mcp.ps1 -Client kiro           # Kiro 作为主 Agent（用户级 ~/.kiro/settings/mcp.json）
-scripts\register-mcp.ps1 -Client kiro -Scope workspace -Workspace D:\Projects\demo
-scripts\register-mcp.ps1 -Client antigravity    # Antigravity 作为主 Agent
-scripts\register-mcp.ps1 -Client codex -Uninstall   # 卸载
+scripts\register-mcp.ps1 -Client kiro  -Scope workspace -Workspace D:\Projects\demo   # Kiro IDE：.kiro\settings\mcp.json
+scripts\register-mcp.ps1 -Client codex -Scope workspace -Workspace D:\Projects\demo   # Codex：.codex\config.toml（需信任该项目）
+scripts\register-mcp.ps1 -Client antigravity                                          # Antigravity App：~/.gemini/antigravity/mcp_config.json
+scripts\register-mcp.ps1 -Client codex -Scope workspace -Workspace D:\Projects\demo -Uninstall   # 卸载
 ```
+
+各主 Agent 的细节、用户级配置与 Antigravity CLI 的 `agy mcp add` 见 [docs/mcp-clients.md](docs/mcp-clients.md)。
+
+注意：作为主 Agent 和作为 Worker 是两种不同的兼容性。例如 Kiro IDE 作为主 Agent 不需要 kiro-cli；而 Kiro 作为 Worker 需要单独安装并登录 kiro-cli（与 IDE 登录不共享）。
 
 手动注册时使用的命令（与注册脚本一致）：
 
@@ -112,6 +116,7 @@ uv run pytest -m real_agent -v   # 真实 Agent 端到端（会消耗额度）
 
 - [docs/architecture.md](docs/architecture.md) 架构与模块
 - [docs/configuration.md](docs/configuration.md) 配置说明与新增 Agent
+- [docs/mcp-clients.md](docs/mcp-clients.md) 接入 Kiro / Codex / Antigravity 作为主 Agent
 - [docs/troubleshooting.md](docs/troubleshooting.md) 常见问题
 - [docs/agent-compatibility.md](docs/agent-compatibility.md) 兼容性矩阵与 Phase 0 报告
 - [docs/test-report.md](docs/test-report.md) 测试报告（Mock 与真实分开）

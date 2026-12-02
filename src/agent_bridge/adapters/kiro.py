@@ -65,6 +65,7 @@ def _extract_text(data: Any) -> str | None:
 class KiroAdapter(BaseAgentAdapter):
     adapter_name = "kiro"
     default_executable = "kiro-cli"
+    fallback_executables = [r"%LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe", r"%ProgramFiles%\Kiro-Cli\kiro-cli.exe"]
     default_permission_args = {
         "read_only": ["--trust-tools=read,grep,glob"],
         "workspace_write": ["--trust-tools=read,grep,glob,write"],
@@ -81,7 +82,8 @@ class KiroAdapter(BaseAgentAdapter):
         },
         "restricted_exec": {
             "cli": "read/grep/glob/write/shell trusted; --sandbox makes the run fail if the local command sandbox cannot start",
-            "os": "Kiro local command sandbox (unverified on Windows 10)",
+            "os": "Kiro local command sandbox covers shell commands only (built-in file tools run outside it); "
+                  "on Windows it needs a one-time administrator `/sandbox setup` (unverified on this machine)",
         },
     }
 

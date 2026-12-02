@@ -135,12 +135,22 @@ class BaseAgentAdapter(ABC):
     @abstractmethod
     def capabilities(self) -> AgentCapabilities: ...
 
+    #: official install locations tried when the executable is not configured explicitly and is
+    #: not on PATH (an MCP client started before the CLI was installed keeps its old PATH).
+    fallback_executables: ClassVar[list[str]] = []
+
     @property
     def executable_name(self) -> str:
         return self.config.executable or self.default_executable
 
     def resolve(self) -> ResolvedExecutable | None:
-        return resolve_executable(self.executable_name)
+        found = resolve_executable(self.executable_name)
+        if found is None and self.executable_name == self.default_executable:
+            for candidate in self.fallback_executables:
+                found = resolve_executable(candidate)
+                if found:
+                    break
+        return found
 
     def permission_args(self, profile: str) -> list[str]:
         if profile in self.config.permission_args:
