@@ -102,6 +102,12 @@ Antigravity 文档说明项目级 `.agents/mcp_config.json` 对 agy、App、IDE 
 
 模型下拉的候选来自各 CLI 自己的列表命令（`codex debug models`、`kiro-cli chat --list-models --format json`、`agy models`、`codebuddy --help`），需要 2–8 秒，所以不在页面加载时执行：首次打开是手填输入框，点「读取可用模型」后写入 `<数据目录>\models-cache.json` 并缓存（超过 7 天标记为过期），之后就是下拉框。列表外的模型（例如代理网关的自定义名）选「自定义（手填模型名）」。新增 Agent 时还不知道 Adapter，因此仍为手填。
 
+### 生产力与历史表现（项目页）
+
+在项目页选择协作策略：净收益优先（adaptive，默认）、优先自做（solo）、节约额度（economy）、缩短时间（speed）或质量优先（quality）。保存后重新连接 MCP Server。策略是建议，不是强制门控，不修改权限、并发或任务状态；需要禁止派发时取消该项目所有 Worker（仅适用于项目范围注册）。
+
+点击「查看生产力与历史表现」读取当前项目、当前 Supervisor 的最近 100 条整单报告，可按任务类型精确筛选。整单与 Worker 尝试分开展示，注明样本时间、数量、验收覆盖和未知用量；不会把未验收当作通过，也不把未记录用量当零。Worker 的任务类型和难度沿用整单分类，模型/思考强度仅为显式覆盖值。统计与 MCP 的 get_productivity_summary 共用实现，只读、不调用 Agent。独立 Benchmark 的数据目前不自动导入；请参阅 [生产力对照实验](productivity-benchmark.md)。
+
 ## 4. 任务操作
 
 - **取消**：复用 `cancel_task` 的跨实例路径（数据库状态 + 终止该任务的命名 Job Object）。

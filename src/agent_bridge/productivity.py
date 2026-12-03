@@ -117,7 +117,8 @@ def productivity_summary(storage: Storage, repository: str, supervisor: str | No
         "workflow_groups": workflow_groups[:30], "worker_groups": worker_groups[:30],
         "workflow_group_count": len(workflow_groups), "worker_group_count": len(worker_groups),
         "note": "Reported observational samples only, not causal evidence or agent rankings. Filters apply after "
-                "the latest sample is selected. Missing metrics are unknown. Worker model/effort are recorded "
+                "the latest sample is selected. Missing metrics are unknown. Worker task type/complexity refer to the "
+                "whole workflow, not individual subtasks. Worker model/effort are recorded "
                 "overrides; null means CLI/config default, not a known model. Raw native worker usage stays "
                 "in list_workflow_results; units are never combined. No automatic dispatch decisions.",
     }

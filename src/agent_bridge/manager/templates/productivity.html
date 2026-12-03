@@ -44,7 +44,7 @@
 {% endif %}
 {% if history.worker_groups %}
 <div class="card"><h2>Worker 单次尝试</h2>
-  <p class="help">显示 {{ history.worker_groups|length }}/{{ history.worker_group_count }} 组。仅包含整单报告关联的尝试；执行成功不是验收成功。模型/思考强度为派发时的显式覆盖值，未知默认不等于某个模型。用量仅展示覆盖率。</p>
+  <p class="help">显示 {{ history.worker_groups|length }}/{{ history.worker_group_count }} 组。仅包含整单报告关联的尝试，任务类型和难度属于整单而非子任务；执行成功不是验收成功。模型/思考强度为派发时的显式覆盖值，未知默认不等于某个模型。用量仅展示覆盖率。</p>
   {% for g in history.worker_groups %}
   <div class="section-sep"></div>
   <h3>{{ g.agent }} / {{ g.task_type }} / {{ g.complexity }}</h3>

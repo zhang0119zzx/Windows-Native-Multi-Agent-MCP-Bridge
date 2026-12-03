@@ -750,6 +750,8 @@ class TaskManager:
                 "note": "Reported samples, not a causal benchmark. Missing usage/times are unknown; native units are not summed."}
 
     async def get_productivity_summary(self, repository: str, task_type: str | None, limit: int) -> dict[str, Any]:
+        if task_type is not None and len(task_type) > 100:
+            raise BridgeError("invalid_argument", "task_type must be at most 100 characters")
         info = await self.worktrees.inspect_repository(repository)
         root = str(info.toplevel)
         supervisor = self._guard_telemetry(root)
