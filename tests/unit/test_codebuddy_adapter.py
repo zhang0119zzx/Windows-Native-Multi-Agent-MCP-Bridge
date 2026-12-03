@@ -158,7 +158,7 @@ def test_real_workspace_write_guard_sample() -> None:
 def test_real_resume_sample() -> None:
     """REAL resumed read_only run (--resume): the session remembered a code word from the previous run."""
     a = _adapter()
-    state, events = _feed(a, "codebuddy_real_resume_read_only.jsonl")
+    state, _ = _feed(a, "codebuddy_real_resume_read_only.jsonl")
     outcome = a.finalize(state, 0)
     assert outcome.agent_status == "success"
     assert outcome.session_id == "01a239a7-e46d-7961-90d8-195e09e11870"

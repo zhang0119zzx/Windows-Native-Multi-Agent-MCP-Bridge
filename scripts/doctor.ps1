@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Health report for AgentBridge and every configured agent CLI (no model quota is used).
+  Health report for AgentBridge and every configured agent CLI (no model quota is used, except CodeBuddy's login check: one minimal model request, cached for an hour).
 .PARAMETER McpTest
   Also start the server over MCP STDIO and call list_agents / health_check through a real MCP client.
 .PARAMETER Json

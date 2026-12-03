@@ -175,6 +175,21 @@ def test_health_check_reports_real_probe_results(env) -> None:
     assert "未安装" in overview and "未知" in overview
 
 
+def test_agents_page_shows_quota(env) -> None:
+    post(env, "/health")
+    env.mgr.health.results["fake1"]["quota"] = {
+        "supported": True, "source": "test", "exhausted": True, "note": "套餐 plus",
+        "windows": [{"label": "5 小时窗口", "remaining_percent": 0.0, "remaining": None, "resets_at": "2026-12-03T06:21:41+00:00"},
+                    {"label": "Trial credits", "remaining_percent": 32.8, "remaining": "164 / 500", "resets_at": "2027-01-01"}],
+    }
+    page = env.client.get("/agents").text
+    assert "剩余额度" in page and "额度已用完" in page
+    assert "剩余 0%" in page and "剩余 33%" in page and "164 / 500" in page
+    assert "2027-01-01 重置" in page and "套餐 plus" in page
+    env.mgr.health.results["fake1"]["quota"] = {"supported": False, "windows": [], "note": "没有查询命令"}
+    assert "不支持" in env.client.get("/agents").text
+
+
 # --------------------------------------------------------------------------- security page
 
 

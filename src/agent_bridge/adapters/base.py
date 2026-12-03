@@ -20,13 +20,28 @@ from typing import Any, ClassVar, Protocol
 
 from ..config import AgentConfig, BridgeConfig
 from ..errors import BridgeError
-from ..models import AgentCapabilities, AgentEvent, AgentHealth, FailureKind, RunOutcome, iso, utcnow
+from ..models import AgentCapabilities, AgentEvent, AgentHealth, FailureKind, QuotaInfo, RunOutcome, iso, utcnow
 from ..processes.windows import ManagedProcess, ResolvedExecutable, job_name_for, resolve_executable, run_simple
 from ..security.permissions import redact
 
 log = logging.getLogger(__name__)
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}$")
+#: quota lookups start a protocol server (codex app-server, kiro-cli acp) and may take a while
+QUOTA_TIMEOUT = 60.0
+
+
+def percent(value: Any) -> float | None:
+    return round(float(value), 1) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def epoch_iso(value: Any) -> str | None:
+    """Unix seconds -> ISO 8601 UTC; None for missing or zero ("no reset scheduled")."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+        return None
+    from datetime import UTC, datetime
+
+    return datetime.fromtimestamp(value, UTC).isoformat(timespec="seconds")
 
 
 @dataclass
@@ -267,7 +282,18 @@ class BaseAgentAdapter(ABC):
             health.status = "auth_required"
             return health
         health.available = True
+        try:
+            health.quota = await self.quota_status(exe, max(timeout, QUOTA_TIMEOUT))
+        except BridgeError as exc:
+            health.quota = QuotaInfo(supported=True, note=redact(f"quota query failed: {exc.message}")[:300])
+        except Exception as exc:  # noqa: BLE001 - a quota lookup must never break the health check
+            log.warning("quota query for %s failed: %s", self.agent_id, exc)
+            health.quota = QuotaInfo(supported=True, note=redact(f"quota query failed: {exc}")[:300])
         return health
+
+    async def quota_status(self, exe: ResolvedExecutable, timeout: float) -> QuotaInfo | None:
+        """Remaining quota from the CLI itself, without a model call. None = not supported."""
+        return None
 
     # ------------------------------------------------------------------ run
     @abstractmethod

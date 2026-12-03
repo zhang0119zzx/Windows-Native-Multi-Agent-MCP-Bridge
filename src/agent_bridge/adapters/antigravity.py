@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import BridgeError
-from ..models import AgentCapabilities, AgentEvent, FailureKind, RunOutcome
+from ..models import AgentCapabilities, AgentEvent, FailureKind, QuotaInfo, QuotaWindow, RunOutcome
 from .base import (
     BaseAgentAdapter,
     CommandSpec,
@@ -33,7 +33,7 @@ from .base import (
     parse_json_line,
     validate_session_id,
 )
-from ..processes.windows import ResolvedExecutable
+from ..processes.windows import ResolvedExecutable, run_simple
 
 _PERMISSION_NOTICE = re.compile(r"permission|approval|not allowed|denied|soft-den", re.IGNORECASE)
 
@@ -131,6 +131,54 @@ def grants_commands(args: list[str]) -> bool:
         except (OSError, UnicodeDecodeError):
             return True
     return False
+
+
+def usage_summary(data: dict[str, Any]) -> str:
+    """One line from ``agy usage --json``: remaining fraction per model group and window."""
+    groups = ((data.get("command") or {}).get("data") or {}).get("groups") or []
+    parts = []
+    exhausted = False
+    for group in groups if isinstance(groups, list) else []:
+        buckets = []
+        for bucket in group.get("buckets") or []:
+            fraction = bucket.get("remaining_fraction")
+            if isinstance(fraction, (int, float)):
+                exhausted = exhausted or fraction <= 0
+                label = {"weekly": "week", "5h": "5h"}.get(str(bucket.get("window")), str(bucket.get("window")))
+                buckets.append(f"{label} {round(fraction * 100)}%")
+        if buckets:
+            parts.append(f"{group.get('name')}: " + ", ".join(buckets))
+    if not parts:
+        return "quota remaining: unknown"
+    prefix = "QUOTA EXHAUSTED for a model group; " if exhausted else ""
+    return prefix + "quota remaining: " + "; ".join(parts)
+
+
+def antigravity_quota(data: dict[str, Any]) -> QuotaInfo:
+    """Each model group has a weekly and a 5-hour bucket; a task fails when either is empty."""
+    groups = ((data.get("command") or {}).get("data") or {}).get("groups") or []
+    windows = []
+    for group in groups if isinstance(groups, list) else []:
+        for bucket in group.get("buckets") or []:
+            fraction = bucket.get("remaining_fraction")
+            if not isinstance(fraction, (int, float)):
+                continue
+            window = {"weekly": "每周", "5h": "5 小时"}.get(str(bucket.get("window")), str(bucket.get("window")))
+            reset = bucket.get("reset_time")
+            windows.append(QuotaWindow(
+                label=f"{group.get('name')} · {window}", remaining_percent=round(fraction * 100, 1),
+                resets_at=None if not reset or str(reset).startswith("1970") else str(reset),
+            ))
+    exhausted = None
+    if windows:
+        # exhausted only if every model group has an empty bucket (another group may still work)
+        by_group: dict[str, bool] = {}
+        for w in windows:
+            name = w.label.split(" · ")[0]
+            by_group[name] = by_group.get(name, False) or (w.remaining_percent or 0) <= 0
+        exhausted = all(by_group.values())
+    return QuotaInfo(supported=True, source="agy usage", windows=windows, exhausted=exhausted,
+                     note="同组模型共享额度；任一窗口用完，该组模型就不可用" if windows else "agy usage returned no quota groups")
 
 
 def settings_files_grant(paths: list[Path]) -> list[str]:
@@ -294,6 +342,30 @@ class AntigravityAdapter(BaseAgentAdapter):
             except re.error as exc:
                 raise BridgeError("config_error", f"invalid regex in options.exec_allow: {pattern!r}: {exc}") from exc
         return patterns
+
+    async def auth_status(self, exe: ResolvedExecutable, timeout: float) -> tuple[bool | None, str | None]:
+        """``agy usage --json`` reads the account quota: no model call (all token counts 0, verified
+        with agy 1.5.22) and it only works when logged in. The remaining quota goes into the detail."""
+        code, out, err = await run_simple(exe, ["usage", "--json"], timeout=timeout)
+        if code is None:
+            return None, "`agy usage` timed out"
+        data = parse_json_line(out.splitlines()[-1] if out else "") or {}
+        self._usage = None
+        if code == 0 and data.get("status") == "SUCCESS":
+            self._usage = data
+            return True, "logged in (agy usage); " + usage_summary(data)
+        text = f"{data.get('error') or data.get('response') or ''} {err} {out}".strip()
+        if classify_error_text(text) == FailureKind.AUTH_REQUIRED:
+            return False, clip(text, 300) or "not logged in (run `agy` once to log in)"
+        return None, f"`agy usage` failed (exit {code}): {clip(text, 300)}"
+
+    _usage: dict[str, Any] | None = None
+
+    async def quota_status(self, exe: ResolvedExecutable, timeout: float) -> QuotaInfo | None:
+        """From the ``agy usage --json`` call made by auth_status in the same health check."""
+        if not self._usage:
+            return QuotaInfo(supported=True, source="agy usage", note="agy usage returned no data")
+        return antigravity_quota(self._usage)
 
     @staticmethod
     def os_sandbox_supported() -> bool:

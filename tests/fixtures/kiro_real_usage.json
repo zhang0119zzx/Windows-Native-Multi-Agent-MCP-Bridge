@@ -1,0 +1,32 @@
+{
+  "success": true,
+  "data": {
+    "planName": "KIRO PRO",
+    "billingCycleReset": "2027-01-01",
+    "overagesEnabled": false,
+    "usageBreakdowns": [
+      {
+        "resourceType": "CREDIT",
+        "displayName": "Credits",
+        "used": 996.0,
+        "limit": 996.0,
+        "percentage": 100.0,
+        "currentOverages": 0.0,
+        "overageRate": 0.04,
+        "overageCharges": 0.0,
+        "currency": "USD",
+        "hasLimit": true
+      }
+    ],
+    "bonusCredits": [
+      {
+        "name": "Trial credits",
+        "used": 347.3,
+        "total": 500.0,
+        "daysUntilExpiry": 363,
+        "bonusType": "FIRST_UPGRADE_TRIAL"
+      }
+    ],
+    "addOnCredits": []
+  }
+}

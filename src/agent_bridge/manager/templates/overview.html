@@ -31,7 +31,7 @@
 {% endif %}
 
 <div class="card">
-  <div class="card-head"><h2>Agent 状态</h2><span class="muted small">{% if checked_at %}最近检查：{{ checked_at|localtime }}{% else %}未检查：点击「Agent 健康检查」（不消耗模型额度）{% endif %}</span></div>
+  <div class="card-head"><h2>Agent 状态</h2><span class="muted small">{% if checked_at %}最近检查：{{ checked_at|localtime }}{% else %}未检查：点击「Agent 健康检查」（CodeBuddy 的登录检测会发送一次最小的模型请求）{% endif %}</span></div>
   <div class="table-wrap"><table>
     <tr><th>Agent</th><th>Adapter</th><th>启用</th><th>CLI</th><th>版本</th><th>登录</th><th>可执行文件</th></tr>
     {% for r in rows %}

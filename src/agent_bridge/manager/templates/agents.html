@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import csrf_field, health_badge, login_badge with context %}
+{% from "_macros.html" import csrf_field, health_badge, login_badge, quota_cell with context %}
 {% block title %}Agents{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -9,7 +9,7 @@
 
 <div class="card">
   <div class="table-wrap"><table>
-    <tr><th>启用</th><th>Agent</th><th>Adapter</th><th>可执行文件（配置 → 自动检测）</th><th>并发</th><th>CLI</th><th>登录</th><th>可作 Supervisor</th><th></th></tr>
+    <tr><th>启用</th><th>Agent</th><th>Adapter</th><th>可执行文件（配置 → 自动检测）</th><th>并发</th><th>CLI</th><th>登录</th><th>剩余额度</th><th>可作 Supervisor</th><th></th></tr>
     {% for r in rows %}
     <tr>
       <td>
@@ -25,6 +25,7 @@
       <td>{{ r.max_concurrent_tasks }}</td>
       <td>{{ health_badge(r.health) }}{% if r.health and r.health.get("version") %}<div class="small muted">{{ r.health.get("version") }}</div>{% endif %}</td>
       <td>{{ login_badge(r.health) }}</td>
+      <td>{{ quota_cell(r.health) }}</td>
       <td>{% if r.mcp_client %}<span class="badge b-ok">是（{{ r.mcp_client }}）</span>{% else %}<span class="badge b-muted">否</span>{% endif %}</td>
       <td class="nowrap">
         <form method="post" action="/health" class="inline-form" data-busy="…">{{ csrf_field() }}<input type="hidden" name="agent" value="{{ r.id }}"><button class="btn btn-sm">检查</button></form>
@@ -33,7 +34,7 @@
     </tr>
     {% endfor %}
   </table></div>
-  <p class="help">健康检查运行 <code>--version</code> 与各 CLI 不消耗额度的登录检测命令（如 <code>codex login status</code>、<code>kiro-cli whoami</code>）；没有此类命令的 CLI 显示「未知」。{% if checked_at %}最近检查：{{ checked_at|localtime }}。{% endif %}</p>
+  <p class="help">健康检查运行 <code>--version</code> 与各 CLI 的登录检测：<code>codex login status</code>、<code>kiro-cli whoami</code>、<code>agy usage</code>（同时显示剩余额度）不消耗额度；CodeBuddy 没有此类命令，发送一次最小的模型请求（约 3000 个输入 token），成功结果缓存 1 小时。无法判断时显示「未知」。「剩余额度」来自各 CLI 自己的账户查询（不调用模型）：Codex 用 <code>codex app-server</code>，Kiro 用 <code>kiro-cli acp</code> 的 <code>/usage</code>，Antigravity 用 <code>agy usage</code>；CodeBuddy 没有可用的查询，显示「不支持」。{% if checked_at %}最近检查：{{ checked_at|localtime }}。{% endif %}</p>
 </div>
 
 <div class="grid grid-2">

@@ -12,7 +12,7 @@
 双击桌面上的 **AgentBridge Manager**（没有时运行 `.\scripts\create-manager-shortcut.ps1` 创建）。浏览器打开 `http://127.0.0.1:8765`，右上角显示正在编辑的配置文件。控制台窗口保持打开；关闭它就停止 Manager，不影响 Agent。
 
 **② 检查 Agent**
-「Agents」页点「全部健康检查」。要用的 Agent 应显示 CLI「可用」；登录显示「已登录」或「未知」（Antigravity 没有免额度的登录检测）。不用的 Agent 点开关禁用。
+「Agents」页点「全部健康检查」。要用的 Agent 应显示 CLI「可用」；登录显示「已登录」「未登录」或「未知」（检测失败时）。Antigravity 的检测同时给出剩余额度；CodeBuddy 没有免额度的检测命令，会发送一次最小的模型请求（约 3000 个输入 token），成功结果缓存 1 小时。不用的 Agent 点开关禁用。
 
 **③ 添加项目**
 「项目」页 → 添加项目 → 填 Git 仓库根目录，例如 `D:\Projects\demo`。
@@ -81,6 +81,7 @@ AgentBridge 不自带模型，它调用你已经安装并登录的 Agent CLI。�
 | Codex | 安装 Codex 桌面版（自带 `codex.exe`，AgentBridge 默认优先使用它） | 在 Codex 桌面版登录即可；检查：`codex login status` |
 | Kiro | `irm 'https://cli.kiro.dev/install.ps1' \| iex` | `kiro-cli login`（**与 Kiro IDE 的登录不共享**，需要单独登录） |
 | Antigravity | `irm https://antigravity.google/cli/install.ps1 \| iex` | 已登录 Antigravity App 时直接复用；否则运行一次 `agy` 登录 |
+| CodeBuddy（可选） | `npm install -g @tencent-ai/codebuddy-code`（WorkBuddy 自带的 CLI 不能单独登录，不使用） | 运行一次 `codebuddy`，输入 `/login` 完成浏览器登录后退出。只能用 `read_only` / `workspace_write`，不能运行命令 |
 
 安装后运行 `scripts\doctor.ps1`，每个 Agent 的 `status` 应为 `ok`。常见状态：`not_installed`（找不到 CLI）、`auth_required`（未登录）、`config_error`（CLI 版本与它自己的配置不兼容）。
 
@@ -161,8 +162,8 @@ scripts\register-mcp.ps1 -Client antigravity -Scope workspace -Workspace D:\Proj
 
 各 Agent 在不同权限下实际能做什么，见 [agent-compatibility.md](agent-compatibility.md) 的权限表。要点：
 
-- `workspace_write` 下，Antigravity 和 Kiro 都不能运行命令，所以不会运行测试。Codex 可以在沙箱中运行命令，但它的沙箱看不到按用户安装的 Python。
-- `restricted_exec` 下，Kiro 在操作系统沙箱中运行白名单内的构建/测试命令。Codex 在它自己的沙箱中运行命令。Antigravity 在 Windows 10 上没有沙箱，默认拒绝此档位。
+- `workspace_write` 下，Antigravity、Kiro 和 CodeBuddy 都不能运行命令，所以不会运行测试。Codex 可以在沙箱中运行命令，但它的沙箱看不到按用户安装的 Python。
+- `restricted_exec` 下，Kiro 在操作系统沙箱中运行白名单内的构建/测试命令。Codex 在它自己的沙箱中运行命令。Antigravity 在 Windows 10 上没有沙箱，默认拒绝此档位。CodeBuddy 在 Windows 上没有本地命令沙箱，始终拒绝此档位。
 
 ## 6. 审查与合并 Worker 的修改
 

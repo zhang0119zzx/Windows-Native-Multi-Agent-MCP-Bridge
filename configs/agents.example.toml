@@ -65,6 +65,8 @@ executable = "codebuddy"
 max_concurrent_tasks = 1
 # Profiles: read_only, workspace_write. restricted_exec is refused: CodeBuddy has no local OS sandbox on Windows.
 # workspace_write edits are approved by an AgentBridge hook only inside the worktree (see docs/agent-compatibility.md).
+# Health check login probe = one minimal model request (~3000 input tokens); a success is cached for an hour:
+# options = { auth_probe = true, auth_probe_ttl_seconds = 3600 }
 
 # Example of an extra agent served by your own adapter class:
 # [agents.my-agent]

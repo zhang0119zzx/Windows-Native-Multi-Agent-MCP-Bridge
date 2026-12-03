@@ -39,9 +39,29 @@
 {%- if not h or h.status in ("disabled", "not_installed", "config_error") -%}<span class="badge b-muted">—</span>
 {%- elif h.get("authenticated") is sameas true -%}<span class="badge b-ok">已登录</span>
 {%- elif h.get("authenticated") is sameas false -%}<span class="badge b-warn">未登录</span>
-{%- else -%}<span class="badge b-muted" title="该 CLI 没有不消耗额度的登录检测命令">未知</span>{%- endif -%}
+{%- else -%}<span class="badge b-muted" title="无法判断登录状态（检测超时、失败或已关闭），详情见健康检查结果">未知</span>{%- endif -%}
 {%- endmacro %}
 
+{% macro quota_cell(h) -%}
+{%- set q = h.get("quota") if h else None -%}
+{%- if not h or h.status in ("disabled", "not_installed", "config_error", "auth_required") or not q -%}<span class="badge b-muted">—</span>
+{%- elif not q.get("supported") -%}<span class="badge b-muted" title="{{ q.get('note') or '' }}">不支持</span><div class="small muted">{{ q.get("note") or "" }}</div>
+{%- elif not q.get("windows") -%}<span class="badge b-muted" title="{{ q.get('note') or '' }}">查询失败</span><div class="small muted break">{{ q.get("note") or "" }}</div>
+{%- else -%}
+  {%- if q.get("exhausted") -%}<span class="badge b-bad">额度已用完</span>{%- endif -%}
+  {%- for w in q.get("windows") -%}
+  {%- set p = w.get("remaining_percent") -%}
+  <div class="small nowrap">
+    {{ w.get("label") }}：
+    {%- if p is not none -%}<span class="badge {{ 'b-bad' if p <= 0 else ('b-warn' if p < 20 else 'b-ok') }}">剩余 {{ p|round|int }}%</span>{%- endif -%}
+    {%- if w.get("remaining") %} <span class="muted">{{ w.get("remaining") }}</span>{%- endif -%}
+    {%- set r = w.get("resets_at") -%}
+    {%- if r %} <span class="muted">· {{ (r|localtime) if "T" in r else r }} 重置</span>{%- endif -%}
+  </div>
+  {%- endfor -%}
+  {%- if q.get("note") %}<div class="small muted">{{ q.get("note") }}</div>{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
 {% macro yesno(value, yes="是", no="否") -%}
 {%- if value is sameas true -%}<span class="badge b-ok">{{ yes }}</span>
 {%- elif value is sameas false -%}<span class="badge b-muted">{{ no }}</span>

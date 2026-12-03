@@ -1,7 +1,7 @@
 # Agent 兼容性矩阵
 
 验证日期：2026-12-02　机器：Windows 10 Pro 21H2（10.0.19044）x64，PowerShell 7.5.3，Python 3.12.3，Node 24.15，Git 2.54.0
-Agent 版本：Codex CLI 0.171.0-alpha.13.2（桌面版内置）、kiro-cli 3.8.1、agy 1.5.22；Kiro IDE 1.6.8；CodeBuddy Code 2.188.1（npm，2026-12-03 验证，见 §9）
+Agent 版本：Codex CLI 0.171.0-alpha.13.2（桌面版内置）、kiro-cli 3.8.1、agy 1.5.22；Kiro IDE 1.6.8；CodeBuddy Code 2.188.1（npm，2026-12-03 验证，见 §10）
 
 图例：✅ 本机用真实 Agent 验证　❌ 不支持 / 被拒绝（原因见备注）　⚠️ 可用但有限制　📄 仅依据文档实现，未验证
 
@@ -44,7 +44,7 @@ Agent 版本：Codex CLI 0.171.0-alpha.13.2（桌面版内置）、kiro-cli 3.8.
 | 能力 | Codex（`codex exec --json`） | Kiro（`kiro-cli chat --v3 --no-interactive --output-format stream-json`） | Antigravity（`agy` stream-json） |
 | --- | --- | --- | --- |
 | Windows 原生运行 | ✅ | ✅（Windows 10 亦可） | ✅ |
-| 认证复用 / 无额度检测 | ✅ 桌面版登录；`codex login status` | ✅ `kiro-cli login`；`kiro-cli whoami` | ✅ 复用 Antigravity 账户；无无额度检测命令（health 显示 `authenticated: null`） |
+| 认证复用 / 无额度检测 | ✅ 桌面版登录；`codex login status` | ✅ `kiro-cli login`；`kiro-cli whoami` | ✅ 复用 Antigravity 账户；`agy usage --json`（账户额度查询，不调用模型，token 计数为 0；同时报告剩余额度） |
 | 非交互执行（stdin 传提示词） | ✅ | ✅ | ✅ |
 | 结构化输出解析 | ✅ `thread.started` / `item.*` / `turn.completed` / `turn.failed` | ✅ `runStarted` / `sandboxStatus` / `sessionUpdate`（ACP：`agent_message_chunk`、`tool_call`、`tool_call_update`）/ `metadata` / `runFinished` / `runError` | ✅ `init` / `step_update` / `result`（含 `denied_actions`） |
 | Session ID | ✅ `thread_id` | ✅ `sessionId`（`sess_...`） | ✅ `conversation_id` |
@@ -118,13 +118,26 @@ Agent 版本：Codex CLI 0.171.0-alpha.13.2（桌面版内置）、kiro-cli 3.8.
 
 不使用 GUI 自动化、Computer Use、截图或模拟键鼠，不解析 TUI 画面。不使用 Antigravity 内部的 `language_server.exe agentapi`。不读取或复制任何凭证文件，也不设置 API Key 环境变量。
 
-## 9. CodeBuddy（Worker）
+## 9. 剩余额度查询
+
+健康检查（Manager「Agents」页的「剩余额度」列、MCP `health_check` 的 `quota` 字段）显示各 CLI 自己报告的额度，AgentBridge 不做估算。全部在 2026-12-03 用真实账户验证，都不调用模型。
+
+| Agent | 来源 | 显示内容 |
+| --- | --- | --- |
+| Codex | `codex app-server` JSON-RPC `account/rateLimits/read`（与 Codex TUI 的 /status 相同的数据） | 5 小时窗口、每周窗口的剩余百分比与重置时间；是否已达限制；可用的免费重置次数。只保留额度字段，丢弃账户 ID 等 |
+| Kiro | `kiro-cli acp`：新建会话（生成的只读配置，不加载 MCP，空目录）后执行 `/usage`（`_kiro.dev/commands/execute`） | 套餐 credits、赠送 / 加购 credits 的剩余量与过期时间、计费周期重置日。约 6 秒 |
+| Antigravity | `agy usage --json`（与登录检测是同一次调用） | 每个模型组的每周、5 小时窗口剩余百分比与重置时间。同组模型共享额度，任一窗口用完该组就不可用；只有所有组都用完才标为"额度已用完" |
+| CodeBuddy | 不支持 | 2.188.1 没有查询额度的命令。ACP 方法 `_codebuddy.ai/getUserInfo` 会返回登录令牌，所以不使用 |
+
+查询失败（超时、CLI 版本不支持等）不影响健康检查结果，只在该列显示"查询失败"及原因。回放样本：`tests/fixtures/codex_real_rate_limits.json`、`kiro_real_usage.json`、`antigravity_real_usage.json`（已去除账户信息，用 `scripts/capture_quota_samples.py` 重新采集）。
+
+## 10. CodeBuddy（Worker）
 
 验证日期：2026-12-03，`@tencent-ai/codebuddy-code` 2.188.1（npm 安装的 `codebuddy.cmd`），同一台 Windows 10 21H2。
 
 | 项 | 结论 |
 | --- | --- |
-| 安装与登录 | `npm install -g @tencent-ai/codebuddy-code`，运行一次 `codebuddy` 并 `/login`。健康检查没有免额度的登录检测（显示「未知」）。未登录时运行会立即以 `result:error_during_execution` 结束（不消耗额度），Bridge 判为 `auth_required` |
+| 安装与登录 | `npm install -g @tencent-ai/codebuddy-code`，运行一次 `codebuddy` 并 `/login`。没有免额度的登录检测命令（`--help` 和内部命令表中都没有 whoami / usage 一类命令；`--max-turns 0` 不检查登录），所以健康检查发送一次最小的模型请求：一行系统提示词、只有 Read 工具、1 回合、空目录，实测约 3000 个输入 token。成功结果缓存 1 小时（`options.auth_probe_ttl_seconds`），`options.auth_probe = false` 可关闭。未登录时 CLI 在调用模型之前就以 `result:error_during_execution` 结束（不消耗额度），健康检查显示未登录，派发的任务判为 `auth_required` |
 | WorkBuddy 自带的 CLI | `<WorkBuddy>\resources\app.asar.unpacked\cli` 是同一个程序（2.176），但单独运行时未登录：WorkBuddy 在启动它时才传入凭证。AgentBridge 不读取或复制凭证，所以不使用它 |
 | 非交互执行 | `codebuddy -p --output-format stream-json --verbose`，提示词从 stdin 传入。事件：`system/init`、`assistant`（`text` / `thinking` / `tool_use`）、`user`（`tool_result`）、`file-history-snapshot`、`result` |
 | 结论来源 | 出错时进程退出码也是 0（真实观察），所以按 `result.subtype` / `is_error` / `errors` 判断 |

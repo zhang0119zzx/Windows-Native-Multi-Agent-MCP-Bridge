@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+from pathlib import Path
 from typing import Any
 
-from ..models import AgentCapabilities, AgentEvent, FailureKind, RunOutcome
+from .. import __version__
+from ..models import AgentCapabilities, AgentEvent, FailureKind, QuotaInfo, QuotaWindow, RunOutcome
+from ..processes.jsonrpc import JsonRpcClient
 from ..processes.windows import ResolvedExecutable, run_simple
 from .base import (
     BaseAgentAdapter,
@@ -23,12 +27,55 @@ from .base import (
     RunRequest,
     classify_error_text,
     clip,
+    epoch_iso,
     parse_json_line,
+    percent,
     validate_session_id,
 )
 
 log = logging.getLogger(__name__)
 _SAFE_SERVER_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _window_label(minutes: Any) -> str:
+    if minutes == 300:
+        return "5 小时窗口"
+    if minutes == 10080:
+        return "每周"
+    if isinstance(minutes, int) and minutes > 0:
+        return f"{minutes // 60} 小时窗口" if minutes % 60 == 0 else f"{minutes} 分钟窗口"
+    return "窗口"
+
+
+def codex_quota(result: dict[str, Any]) -> QuotaInfo:
+    """Only rate-limit numbers are kept; account ids and upsell texts are dropped."""
+    limits = result.get("rateLimits") if isinstance(result.get("rateLimits"), dict) else {}
+    windows = []
+    for key in ("primary", "secondary"):
+        window = limits.get(key)
+        if not isinstance(window, dict):
+            continue
+        used = percent(window.get("usedPercent"))
+        windows.append(QuotaWindow(
+            label=_window_label(window.get("windowDurationMins")),
+            remaining_percent=None if used is None else max(0.0, round(100 - used, 1)),
+            resets_at=epoch_iso(window.get("resetsAt")),
+        ))
+    credits = limits.get("credits") if isinstance(limits.get("credits"), dict) else {}
+    if credits.get("unlimited"):
+        windows.append(QuotaWindow(label="Credits", remaining="无限"))
+    elif credits.get("hasCredits"):
+        windows.append(QuotaWindow(label="Credits", remaining=f"余额 {credits.get('balance')}"))
+    notes = []
+    plan = limits.get("planType")
+    if plan:
+        notes.append(f"套餐 {plan}")
+    resets = result.get("rateLimitResetCredits") if isinstance(result.get("rateLimitResetCredits"), dict) else {}
+    if isinstance(resets.get("availableCount"), int) and resets["availableCount"] > 0:
+        notes.append(f"有 {resets['availableCount']} 次免费额度重置可用（在 Codex 中使用）")
+    exhausted = result.get("ordinaryUsageAllowed") is False or bool(limits.get("rateLimitReachedType"))
+    return QuotaInfo(supported=True, source="codex app-server account/rateLimits/read", windows=windows,
+                     exhausted=exhausted, note="；".join(notes) or None)
 
 
 class CodexAdapter(BaseAgentAdapter):
@@ -77,6 +124,16 @@ class CodexAdapter(BaseAgentAdapter):
                 "send_message while running is not supported by exec mode; use resume_task after completion",
             ],
         )
+
+    async def quota_status(self, exe: ResolvedExecutable, timeout: float) -> QuotaInfo | None:
+        """``codex app-server`` JSON-RPC ``account/rateLimits/read``: the same numbers as /status in
+        the Codex TUI, read from the account, no model call (verified with codex-cli 0.173)."""
+        cwd = Path(os.environ.get("TEMP") or Path.home())
+        async with JsonRpcClient(exe, ["app-server"], cwd=cwd) as rpc:
+            await rpc.request("initialize", {"clientInfo": {"name": "agentbridge", "version": __version__}}, timeout=timeout)
+            await rpc.notify("initialized")
+            result = await rpc.request("account/rateLimits/read", {}, timeout=timeout)
+        return codex_quota(result if isinstance(result, dict) else {})
 
     async def auth_status(self, exe: ResolvedExecutable, timeout: float) -> tuple[bool | None, str | None]:
         code, out, err = await run_simple(exe, ["login", "status"], timeout=timeout)

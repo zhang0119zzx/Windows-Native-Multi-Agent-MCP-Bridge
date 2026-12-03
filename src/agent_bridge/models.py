@@ -73,6 +73,27 @@ class AgentCapabilities(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class QuotaWindow(BaseModel):
+    """One limit of an agent account, e.g. a 5-hour window or a monthly credit pool."""
+
+    label: str
+    remaining_percent: float | None = None
+    #: human-readable amount when the CLI reports one, e.g. "185.1 / 500 credits"
+    remaining: str | None = None
+    resets_at: str | None = None
+
+
+class QuotaInfo(BaseModel):
+    """Remaining quota as reported by the agent CLI (never estimated by AgentBridge)."""
+
+    supported: bool
+    source: str | None = None
+    windows: list[QuotaWindow] = Field(default_factory=list)
+    #: True when the CLI says new requests are currently refused because of limits
+    exhausted: bool | None = None
+    note: str | None = None
+
+
 class AgentHealth(BaseModel):
     agent: str
     adapter: str
@@ -84,6 +105,7 @@ class AgentHealth(BaseModel):
     version: str | None = None
     authenticated: bool | None = None
     detail: str | None = None
+    quota: QuotaInfo | None = None
     checked_at: str | None = None
 
 

@@ -10,7 +10,7 @@
 
 1. 先阅读项目、理解需求与范围，再决定是否派发。简单任务自己完成，不必派发。
 2. 只派发边界清晰、可独立验证的子任务。互相依赖的任务按顺序派发。
-3. 根据任务性质和 `list_agents` 返回的能力选择 Worker；分工按任务动态决定，不固定某个 Agent 负责前端或后端。
+3. 根据任务性质和 `list_agents` 返回的能力选择 Worker；分工按任务动态决定，不固定某个 Agent 负责前端或后端。较大的任务派发前可用 `health_check` 查看各 Worker 的剩余额度（`quota`）：`exhausted = true` 或相关窗口剩余 0% 的 Worker 不要派发；`supported = false` 表示无法查询，不代表没有额度。
 4. 不能派发给自己（Bridge 会拒绝），也不要求 Worker 再去派发任务。
 
 ## 如何写任务
@@ -42,6 +42,19 @@
 3. 用 `get_task_diff` 检查实际修改；`allowed_paths_violations` 非空时必须解释或要求返工。
 4. 不要仅凭 Worker 自述判断测试通过：自己在 Worker 的 worktree 或集成后的代码上运行测试。
 5. 需要返工时，用 `resume_task` 在同一 worktree 中给出具体修改意见；方案错误时用 `retry_task` 或重新派发。
+
+## Worker 额度耗尽或中途失败
+
+AgentBridge 不会自动把任务转给别的 Worker，由你处理：
+
+1. 用 `get_task_result` 看 `error.kind`。`quota_exceeded` 是额度耗尽；`auth_required` 是需要用户重新登录（你无法代办）；`agent_error` 时读 `error.message`，有的 CLI 额度耗尽也只报这一类。
+2. 用 `get_task_diff` 查看已完成的部分。半成品留在该任务的 worktree 中（未提交），不要用 `cleanup_workspace` 删除，也不要用 `retry_task`：它在新的 worktree 中从头重跑，用的还是同一个 Worker。
+3. 先告诉用户：哪个 Worker、什么原因、完成了什么、还剩什么，并给出选项，等用户选择：
+   - **等额度恢复，同一个 Worker 继续**：用户确认额度已恢复后，`resume_task`（同一会话、同一 worktree）。
+   - **换另一个 Worker 接手**：在原 worktree 中提交半成品到分支 `agent/<task_id>`（只提交，不合并、不推送），再 `dispatch_task` 给另一个 Worker，`base_ref` 填 `agent/<task_id>`，`prompt` 写明已完成的内容、剩余工作和接口约定。新 Worker 从该提交开始，在新的 worktree 中工作。
+   - **剩余工作很少**：你自己在原 worktree 中完成。
+4. 选好接手的 Worker 后，先确认它可以派发（`list_agents`，必要时 `health_check`）。被换下的 Worker 本次会话内不要再派新任务，除非用户说额度已恢复。
+5. 接手完成后照常审查，并用测试覆盖原任务的全部验收标准，不只是接手的部分。
 
 ## 集成与收尾
 

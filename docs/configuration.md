@@ -51,7 +51,7 @@ Agent ID 规则：1–32 个字符，`a-z 0-9 - _`。
 | codex | ① `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`（桌面版，取最新）② PATH 上的 `codex` | `disable_bridge_mcp`（默认 true）：Worker 运行时禁用其 Codex 配置中的 AgentBridge |
 | kiro | ① PATH 上的 `kiro-cli` ② `%LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe` | `exec_commands`：restricted_exec 允许的命令模式（Kiro 语法，`*` 匹配任意字符；不允许单独的 `*`）。`exec_read_paths`：沙箱中命令可**读取**的目录，默认是 PATH 上 python/node/git/dotnet/cargo/go/java/uv 等的安装目录。`exec_os_sandbox`（默认 true）：restricted_exec 传 `--sandbox` |
 | antigravity | ① PATH 上的 `agy` ② `%LOCALAPPDATA%\agy\bin\agy.exe` | `exec_allow`：restricted_exec 允许的整行命令正则（默认为构建/测试命令，参数中不得含 `; & \| < > `` ` `` $`）。`allow_unsandboxed_exec`（默认 false）：系统没有 agy 终端沙箱（Windows 11 24H2 以下）时，是否仍允许 restricted_exec（无操作系统隔离）。可在 Manager「权限」页经风险确认后切换。`shell_note`（默认 true）：在提示词中告诉 Worker 当前档位能否运行命令 |
-| codebuddy | ① PATH 上的 `codebuddy`（npm 安装的 `codebuddy.cmd`）② `%APPDATA%\npm\codebuddy.cmd` | 无。workspace_write 的守卫配置写在 `<数据目录>\codebuddy\agentbridge-workspace-write.json`，内容变化时才重写 |
+| codebuddy | ① PATH 上的 `codebuddy`（npm 安装的 `codebuddy.cmd`）② `%APPDATA%\npm\codebuddy.cmd` | `auth_probe`（默认 true）：健康检查时用一次最小的模型请求检测登录。`auth_probe_ttl_seconds`（默认 3600，0 = 不缓存）：成功结果的缓存时间。workspace_write 的守卫配置写在 `<数据目录>\codebuddy\agentbridge-workspace-write.json`，内容变化时才重写 |
 
 ### 权限档位如何落到各 CLI
 

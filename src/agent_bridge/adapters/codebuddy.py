@@ -30,12 +30,13 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 from ..errors import BridgeError
-from ..models import AgentCapabilities, AgentEvent, FailureKind, RunOutcome
-from ..processes.windows import ResolvedExecutable
+from ..models import AgentCapabilities, AgentEvent, FailureKind, QuotaInfo, RunOutcome
+from ..processes.windows import ResolvedExecutable, run_simple
 from .base import (
     BaseAgentAdapter,
     CommandSpec,
@@ -74,6 +75,18 @@ _STRIPPED_ENV = ("CODEBUDDY_IS_SANDBOX",)
 #: Observed with 2.188.1: "Permission to use Write has been denied ..." and
 #: "PreToolUse:Write hook blocked this tool call: ..." (the AgentBridge guard).
 _PERMISSION_TEXT = ("permission", "not allowed", "denied", "requires approval", "blocked", "refused")
+
+#: Health-check login probe: one minimal model request with a one-line system prompt, the Read
+#: tool only (``--tools`` cannot be empty through the .cmd shim), one turn, no MCP, no repository
+#: settings, run in an empty directory.
+PROBE_ARGS = [
+    "-p", "--output-format", "stream-json", "--verbose", "--max-turns", "1",
+    "--system-prompt", "Answer in one word.", "--tools", "Read", "--disallowedTools", ",".join(DENIED_TOOLS + WRITE_TOOLS),
+    "--permission-mode", "default", "--setting-sources", "user", "--strict-mcp-config",
+    "Reply with exactly: OK",
+]
+AUTH_PROBE_TTL = 3600
+AUTH_PROBE_TIMEOUT = 60.0
 
 GUARD_SCRIPT = Path(__file__).with_name("codebuddy_guard.py")
 SETTINGS_NAME = "agentbridge-workspace-write.json"
@@ -145,13 +158,84 @@ class CodeBuddyAdapter(BaseAgentAdapter):
             ],
         )
 
-    # ------------------------------------------------------------------ permissions
-    def settings_path(self) -> Path:
+    # ------------------------------------------------------------------ health
+    def _state_dir(self) -> Path:
         if self.bridge_config.data_dir:
             base = self.bridge_config.data_path
         else:
             base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "AgentBridge"
-        return base / "codebuddy" / SETTINGS_NAME
+        return base / "codebuddy"
+
+    def _probe_cache_path(self) -> Path:
+        return self._state_dir() / f"auth-probe-{self.agent_id}.json"
+
+    def _cached_probe(self, exe: ResolvedExecutable) -> str | None:
+        ttl = self.config.options.get("auth_probe_ttl_seconds", AUTH_PROBE_TTL)
+        if not isinstance(ttl, (int, float)) or ttl <= 0:
+            return None
+        try:
+            data = json.loads(self._probe_cache_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict) or data.get("executable") != exe.path:
+            return None
+        checked = data.get("checked_at")
+        if not isinstance(checked, (int, float)) or not 0 <= time.time() - checked < ttl:
+            return None
+        minutes = int((time.time() - checked) // 60)
+        return f"{data.get('detail')} (cached result from {minutes} min ago)"
+
+    def _store_probe(self, exe: ResolvedExecutable, detail: str) -> None:
+        path = self._probe_cache_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"executable": exe.path, "checked_at": time.time(), "detail": detail}), encoding="utf-8")
+        except OSError:
+            pass
+
+    async def auth_status(self, exe: ResolvedExecutable, timeout: float) -> tuple[bool | None, str | None]:
+        """CodeBuddy has no account/whoami command, so the probe is one minimal model request
+        (verified with 2.188.1: ~3000 input tokens, a few output tokens). When not logged in the CLI
+        fails before any model call. A successful result is cached for auth_probe_ttl_seconds."""
+        if not self.config.options.get("auth_probe", True):
+            return None, "login probe disabled (options.auth_probe = false)"
+        cached = self._cached_probe(exe)
+        if cached:
+            return True, cached
+        cwd = self._state_dir() / "probe"
+        cwd.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        for name in _STRIPPED_ENV:
+            env.pop(name, None)
+        code, out, err = await run_simple(exe, PROBE_ARGS, cwd=cwd, env=env, timeout=max(timeout, AUTH_PROBE_TIMEOUT))
+        if code is None:
+            return None, "login probe (one minimal model request) timed out"
+        state = self.new_state()
+        for line in out.splitlines():
+            self.parse_stdout_line(line, state)
+        if not state.completed:
+            return None, f"login probe ended without a result (exit {code}): {clip(err or out, 300)}"
+        if not state.errors:
+            usage = (state.usage or {}).get("usage") or {}
+            detail = f"logged in (probe: one minimal model request, {usage.get('input_tokens', '?')} input tokens)"
+            self._store_probe(exe, detail)
+            return True, detail
+        text = "; ".join(state.errors)
+        kind = classify_error_text(text)
+        if kind == FailureKind.AUTH_REQUIRED:
+            return False, clip(text, 300)
+        if kind == FailureKind.QUOTA_EXCEEDED:
+            return True, f"logged in, but the model request failed: QUOTA EXHAUSTED? {clip(text, 300)}"
+        return None, f"login probe failed: {clip(text, 300)}"
+
+    async def quota_status(self, exe: ResolvedExecutable, timeout: float) -> QuotaInfo | None:
+        # The CLI (2.188.1) has no command that reports credits. Its ACP method _codebuddy.ai/getUserInfo
+        # returns the login token, so AgentBridge does not call it.
+        return QuotaInfo(supported=False, note="CodeBuddy CLI 没有查询剩余额度的命令；请在 CodeBuddy / WorkBuddy 的账户页面查看")
+
+    # ------------------------------------------------------------------ permissions
+    def settings_path(self) -> Path:
+        return self._state_dir() / SETTINGS_NAME
 
     def ensure_settings(self) -> Path:
         """Write the guard settings file (only when its content changed)."""

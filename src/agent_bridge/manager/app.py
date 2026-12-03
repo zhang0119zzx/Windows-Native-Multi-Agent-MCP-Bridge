@@ -410,7 +410,7 @@ class ManagerApp:
         agent = str(form.get("agent") or "")
         ids = [svc.check_agent_id(agent)] if agent else None
         await self.health.run(self._config(), ids)
-        return None, "success", "健康检查完成（不消耗模型额度）"
+        return None, "success", "健康检查完成（CodeBuddy 的登录检测发送一次最小的模型请求，成功结果缓存 1 小时）"
 
     async def agent_create(self, request: Request, form: FormData) -> tuple[str | None, str, str]:
         holder: dict[str, str] = {}

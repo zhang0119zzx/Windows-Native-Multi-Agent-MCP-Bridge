@@ -23,7 +23,8 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import BridgeError
-from ..models import AgentCapabilities, AgentEvent, FailureKind, RunOutcome
+from ..models import AgentCapabilities, AgentEvent, FailureKind, QuotaInfo, QuotaWindow, RunOutcome
+from ..processes.jsonrpc import JsonRpcClient
 from ..processes.windows import ResolvedExecutable, run_simple
 from .base import (
     BaseAgentAdapter,
@@ -120,6 +121,47 @@ def build_profile(profile: str, exec_commands: list[str], exec_read_paths: list[
     return base
 
 
+def _amount(value: Any) -> str:
+    return f"{value:g}" if isinstance(value, (int, float)) else "?"
+
+
+def kiro_quota(result: dict[str, Any]) -> QuotaInfo:
+    """``/usage`` data: plan credits (usageBreakdowns) plus bonus and add-on credit pools."""
+    data = result.get("data") if isinstance(result.get("data"), dict) else {}
+    if not result.get("success") or not data:
+        return QuotaInfo(supported=True, source="kiro-cli acp /usage", note=clip(str(result.get("message") or "no usage data"), 300))
+    windows: list[QuotaWindow] = []
+    reset = data.get("billingCycleReset")
+    for item in data.get("usageBreakdowns") or []:
+        if not isinstance(item, dict):
+            continue
+        used, limit = item.get("used"), item.get("limit")
+        if item.get("hasLimit") and isinstance(used, (int, float)) and isinstance(limit, (int, float)) and limit > 0:
+            left = max(0.0, limit - used)
+            windows.append(QuotaWindow(label=f"{item.get('displayName') or 'Credits'}（套餐）", remaining_percent=round(left / limit * 100, 1),
+                                       remaining=f"{_amount(round(left, 2))} / {_amount(limit)}", resets_at=reset))
+        else:
+            windows.append(QuotaWindow(label=f"{item.get('displayName') or 'Credits'}（套餐）", remaining="无上限", resets_at=reset))
+    for pool in [*(data.get("bonusCredits") or []), *(data.get("addOnCredits") or [])]:
+        if not isinstance(pool, dict):
+            continue
+        used, total = pool.get("used"), pool.get("total")
+        if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total > 0:
+            left = max(0.0, total - used)
+            days = pool.get("daysUntilExpiry")
+            windows.append(QuotaWindow(
+                label=str(pool.get("name") or "Bonus credits"), remaining_percent=round(left / total * 100, 1),
+                remaining=f"{_amount(round(left, 2))} / {_amount(total)}" + (f"，{days} 天后过期" if isinstance(days, int) else ""),
+            ))
+    notes = [str(data["planName"])] if data.get("planName") else []
+    if data.get("overagesEnabled"):
+        notes.append("已开启超额付费")
+    amounts = [w.remaining_percent for w in windows if w.remaining_percent is not None]
+    exhausted = bool(amounts) and max(amounts) <= 0 and not data.get("overagesEnabled")
+    return QuotaInfo(supported=True, source="kiro-cli acp /usage", windows=windows, exhausted=exhausted,
+                     note="；".join(notes) or None)
+
+
 def _text_of(content: Any) -> str:
     if isinstance(content, dict):
         if content.get("type") == "text":
@@ -181,6 +223,24 @@ class KiroAdapter(BaseAgentAdapter):
         if code is None:
             return None, "`kiro-cli whoami` timed out"
         return False, (err[:200] if err else "not logged in (run `kiro-cli login`)")
+
+    async def quota_status(self, exe: ResolvedExecutable, timeout: float) -> QuotaInfo | None:
+        """``kiro-cli acp``: run the /usage command (``_kiro.dev/commands/execute``) in a new session.
+        Account data only, no model call (verified with kiro-cli 3.8.1). The session uses the generated
+        read-only profile (no MCP servers) in an empty directory."""
+        self.ensure_profile("read_only")
+        cwd = kiro_home() / "agentbridge-probe"
+        cwd.mkdir(parents=True, exist_ok=True)
+        async with JsonRpcClient(exe, ["acp", "--agent", self.profile_name("read_only")], cwd=cwd) as rpc:
+            await rpc.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, timeout=timeout)
+            session = await rpc.request("session/new", {"cwd": str(cwd), "mcpServers": []}, timeout=timeout)
+            session_id = (session or {}).get("sessionId") if isinstance(session, dict) else None
+            if not isinstance(session_id, str):
+                raise BridgeError("agent_error", "kiro-cli acp returned no session id")
+            result = await rpc.request("_kiro.dev/commands/execute", {
+                "sessionId": session_id, "command": {"command": "usage", "args": {}},
+            }, timeout=timeout)
+        return kiro_quota(result if isinstance(result, dict) else {})
 
     # ------------------------------------------------------------------ permissions
     def _exec_commands(self) -> list[str]:

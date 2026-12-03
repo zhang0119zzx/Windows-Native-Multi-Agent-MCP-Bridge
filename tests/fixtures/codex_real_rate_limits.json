@@ -1,0 +1,25 @@
+{
+  "ordinaryUsageAllowed": false,
+  "rateLimits": {
+    "primary": {
+      "usedPercent": 100,
+      "windowDurationMins": 300,
+      "resetsAt": 1796278901
+    },
+    "secondary": {
+      "usedPercent": 59,
+      "windowDurationMins": 10080,
+      "resetsAt": 1796794532
+    },
+    "credits": {
+      "hasCredits": false,
+      "unlimited": false,
+      "balance": "0"
+    },
+    "planType": "plus",
+    "rateLimitReachedType": "rate_limit_reached"
+  },
+  "rateLimitResetCredits": {
+    "availableCount": 1
+  }
+}

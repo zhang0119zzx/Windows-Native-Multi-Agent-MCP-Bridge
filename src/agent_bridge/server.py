@@ -118,7 +118,10 @@ def build_server(app: App) -> MCPServer:
     @mcp.tool()
     async def health_check(agent: str | None = None) -> dict[str, Any]:
         """Live check of the bridge and of each agent CLI: executable path, version and login state.
-        Never spends model quota. Optionally restrict to one agent ID."""
+        Codex, Kiro and Antigravity are checked without spending model quota; CodeBuddy has no such
+        command, so its login check is one minimal model request (a success is cached for an hour).
+        Also reports each agent's remaining quota (`quota`) as the CLI itself reports it, without a
+        model call (Codex, Kiro, Antigravity; CodeBuddy: not supported). Optionally restrict to one agent ID."""
         return await _call(lambda: m.health(agent))
 
     @mcp.tool()

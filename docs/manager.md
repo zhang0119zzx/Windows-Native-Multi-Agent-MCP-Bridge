@@ -145,7 +145,7 @@ Manager 保存 → agents.toml（先备份，再原子替换；保留注释与�
 - Antigravity IDE 图形界面中的真实调用需要你按 §2 的步骤手动验证；agy CLI 已用同一份用户级与项目级注册真实验证。
 - Codex 项目级注册只对已信任的项目生效。
 - 配置不热加载，运行中的 MCP Server 需重启。
-- 健康检查结果只保存在 Manager 内存中；Antigravity 没有不消耗额度的登录检测，显示"未知"。
+- 健康检查结果只保存在 Manager 内存中；「剩余额度」列显示各 CLI 自己报告的额度（Codex：5 小时与每周窗口；Kiro：套餐与赠送 credits；Antigravity：每个模型组的每周与 5 小时窗口；CodeBuddy：不支持）。Antigravity 用 `agy usage` 检测登录（不消耗额度，并显示剩余额度）；CodeBuddy 发送一次最小的模型请求，成功结果缓存 1 小时；无法判断时显示"未知"。
 - 高级 Agent 选项（`extra_args`、`permission_args`、其他 `options`）只读显示，需手动编辑配置文件；日志目录由数据目录决定。
 - 项目级注册文件含本机绝对路径，请加入项目 `.gitignore`。
 - `--project` 模式不检查任务仓库是否就是该项目（与 v0.1.0 行为一致）；`--project-from-repository` 模式按仓库精确匹配。
