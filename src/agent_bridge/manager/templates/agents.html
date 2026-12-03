@@ -4,40 +4,58 @@
 {% block content %}
 <div class="page-head">
   <div><h1>Agent 管理</h1><div class="sub">配置中的 Agent（<code>[agents.&lt;id&gt;]</code>）。类型与数量不固定，Adapter 来自 Adapter Registry。</div></div>
-  <form method="post" action="/health" class="inline-form" data-busy="检测中…">{{ csrf_field() }}<button class="btn btn-primary">全部健康检查</button></form>
+  <div class="row">
+    {% if checked_at %}<span class="muted small">最近检查 {{ checked_at|localtime }}</span>{% endif %}
+    <form method="post" action="/health" class="inline-form" data-busy="检测中…">{{ csrf_field() }}<button class="btn btn-primary">全部健康检查</button></form>
+  </div>
 </div>
 
-<div class="card">
-  <div class="table-wrap"><table>
-    <tr><th>启用</th><th>Agent</th><th>Adapter</th><th>可执行文件（配置 → 自动检测）</th><th>并发</th><th>CLI</th><th>登录</th><th>剩余额度</th><th>可作 Supervisor</th><th></th></tr>
-    {% for r in rows %}
-    <tr>
-      <td>
-        <form method="post" action="/agents/{{ r.id }}/toggle" class="inline-form">{{ csrf_field() }}
-          <input type="hidden" name="enabled" value="{{ '0' if r.enabled else '1' }}">
-          <button class="switch {{ 'on' if r.enabled else '' }}" title="{{ '点击禁用' if r.enabled else '点击启用' }}" aria-label="启用/禁用 {{ r.id }}"></button>
-        </form>
-      </td>
-      <td><a href="/agents/{{ r.id }}"><strong>{{ r.id }}</strong></a></td>
-      <td>{{ r.adapter }}{% if r.error %}<div class="small" ><span class="badge b-bad">Adapter 未接入或无法加载</span></div>{% endif %}</td>
-      <td class="small break"><span class="mono">{{ r.executable or ("（默认）" ~ (r.default_executable or "")) }}</span><br>
-        → {% if r.resolved %}<span class="mono">{{ r.resolved }}</span>{% else %}<span class="badge b-bad">未找到</span>{% endif %}</td>
-      <td>{{ r.max_concurrent_tasks }}</td>
-      <td>{{ health_badge(r.health) }}{% if r.health and r.health.get("version") %}<div class="small muted">{{ r.health.get("version") }}</div>{% endif %}</td>
-      <td>{{ login_badge(r.health) }}</td>
-      <td>{{ quota_cell(r.health) }}</td>
-      <td>{% if r.mcp_client %}<span class="badge b-ok">是（{{ r.mcp_client }}）</span>{% else %}<span class="badge b-muted">否</span>{% endif %}</td>
-      <td class="nowrap">
+<div class="agent-grid">
+  {% for r in rows %}
+  {% set h = r.health %}
+  <article class="agent-card{{ '' if r.enabled else ' off' }}">
+    <header class="agent-head">
+      <form method="post" action="/agents/{{ r.id }}/toggle" class="inline-form">{{ csrf_field() }}
+        <input type="hidden" name="enabled" value="{{ '0' if r.enabled else '1' }}">
+        <button class="switch {{ 'on' if r.enabled else '' }}" title="{{ '点击禁用' if r.enabled else '点击启用' }}" aria-label="启用/禁用 {{ r.id }}"></button>
+      </form>
+      <div class="agent-title">
+        <a class="agent-name" href="/agents/{{ r.id }}">{{ r.id }}</a>
+        <span class="agent-tag" title="Adapter">{{ r.adapter }}</span>
+        {% if not r.enabled %}<span class="badge b-muted">已禁用</span>{% endif %}
+        {% if r.error %}<span class="badge b-bad">Adapter 未接入或无法加载</span>{% endif %}
+      </div>
+      <div class="agent-actions">
         <form method="post" action="/health" class="inline-form" data-busy="…">{{ csrf_field() }}<input type="hidden" name="agent" value="{{ r.id }}"><button class="btn btn-sm">检查</button></form>
         <a class="btn btn-sm" href="/agents/{{ r.id }}">编辑</a>
-      </td>
-    </tr>
-    {% endfor %}
-  </table></div>
-  <p class="help">健康检查运行 <code>--version</code> 与各 CLI 的登录检测：<code>codex login status</code>、<code>kiro-cli whoami</code>、<code>agy usage</code>（同时显示剩余额度）不消耗额度；CodeBuddy 没有此类命令，发送一次最小的模型请求（约 3000 个输入 token），成功结果缓存 1 小时。无法判断时显示「未知」。「剩余额度」来自各 CLI 自己的账户查询（不调用模型）：Codex 用 <code>codex app-server</code>，Kiro 用 <code>kiro-cli acp</code> 的 <code>/usage</code>，Antigravity 用 <code>agy usage</code>；CodeBuddy 没有可用的查询，显示「不支持」。{% if checked_at %}最近检查：{{ checked_at|localtime }}。{% endif %}</p>
+      </div>
+    </header>
+
+    <div class="facts">
+      <div class="fact"><span class="k">CLI</span><span class="v">{{ health_badge(h) }}{% if h and h.get("version") %}<span class="ver-text muted">{{ h.get("version") }}</span>{% endif %}</span></div>
+      <div class="fact"><span class="k">登录</span><span class="v">{{ login_badge(h) }}</span></div>
+      <div class="fact"><span class="k">最大并发</span><span class="v"><strong>{{ r.max_concurrent_tasks }}</strong></span></div>
+      <div class="fact"><span class="k">可作 Supervisor</span>
+        <span class="v">{% if r.mcp_client %}<span class="badge b-ok">是</span> <span class="small muted">{{ r.mcp_client }}</span>{% else %}<span class="badge b-muted">否</span>{% endif %}</span></div>
+    </div>
+
+    <section class="quota">
+      <div class="quota-head"><strong>剩余额度</strong></div>
+      {{ quota_cell(h) }}
+    </section>
+
+    <footer class="agent-path">
+      <span class="k">可执行文件</span>
+      <div class="v">
+        <div class="mono muted">{{ r.executable or ("（默认）" ~ (r.default_executable or "")) }}</div>
+        <div class="mono">→ {% if r.resolved %}{{ r.resolved }}{% else %}<span class="badge b-bad">未找到</span>{% endif %}</div>
+      </div>
+    </footer>
+  </article>
+  {% endfor %}
 </div>
 
-<div class="grid grid-2">
+<div class="grid grid-aside">
   <div class="card" id="add">
     <h2>新增 Agent</h2>
     <form method="post" action="/agents">{{ csrf_field() }}
@@ -59,15 +77,21 @@
   </div>
   <div class="card">
     <h2>已注册的 Adapter</h2>
-    <table class="fixed">
+    <table class="fixed adapters">
+      <colgroup><col class="col-adapter"><col class="col-cls"><col class="col-exe"><col></colgroup>
       <tr><th>Adapter</th><th>类</th><th>默认可执行文件</th><th>MCP Client 注册</th></tr>
       {% for a in adapters %}
-      <tr><td>{{ a.name }}</td><td class="mono small">{{ a.cls }}</td><td class="mono small">{{ a.default_executable }}</td>
-        <td>{% if a.mcp_client %}{{ a.mcp_client }}{% else %}<span class="muted">未接入（只能作 Worker）</span>{% endif %}</td></tr>
+      <tr><td><strong>{{ a.name }}</strong></td><td class="mono small">{{ a.cls }}</td><td class="mono small">{{ a.default_executable }}</td>
+        <td>{% if a.mcp_client %}<span class="badge b-ok">{{ a.mcp_client }}</span>{% else %}<span class="muted">未接入（只能作 Worker）</span>{% endif %}</td></tr>
       {% endfor %}
     </table>
     <p class="help">尚未实现 Adapter 的 Agent 不能直接添加：需要先实现 <code>BaseAgentAdapter</code> 并在 <code>adapters/registry.py</code> 注册，
       或填写可导入的 <code>package.module:ClassName</code>（见 docs/configuration.md「新增 Agent」）。界面会自动显示新的 Adapter。</p>
   </div>
 </div>
+
+<details class="card">
+  <summary>健康检查说明{% if checked_at %} · 最近检查 {{ checked_at|localtime }}{% endif %}</summary>
+  <p class="help">健康检查运行 <code>--version</code> 与各 CLI 的登录检测：<code>codex login status</code>、<code>kiro-cli whoami</code>、<code>agy usage</code>（同时显示剩余额度）不消耗额度；CodeBuddy 没有此类命令，发送一次最小的模型请求（约 3000 个输入 token），成功结果缓存 1 小时。无法判断时显示「未知」。「剩余额度」来自各 CLI 自己的账户查询（不调用模型）：Codex 用 <code>codex app-server</code>，Kiro 用 <code>kiro-cli acp</code> 的 <code>/usage</code>，Antigravity 用 <code>agy usage</code>；CodeBuddy 没有可用的查询，显示「不支持」。</p>
+</details>
 {% endblock %}

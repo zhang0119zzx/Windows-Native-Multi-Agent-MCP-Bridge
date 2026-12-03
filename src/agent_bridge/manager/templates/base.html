@@ -17,7 +17,8 @@
         <div class="brand-sub">Windows Native Multi-Agent Bridge</div>
       </div>
     </div>
-    <div class="topbar-right">v{{ version }}<br><span class="small">配置：{{ config_state.path }}</span></div>
+    <div class="topbar-right"><span class="ver" title="AgentBridge v{{ version }}">v{{ version }}</span>
+      <span class="cfg-label">配置 <code class="cfg" title="{{ config_state.path }}">{{ config_state.path.name }}</code></span></div>
   </header>
   <div class="layout">
     <nav class="sidebar">

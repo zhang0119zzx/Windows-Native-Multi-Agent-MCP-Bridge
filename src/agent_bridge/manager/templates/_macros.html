@@ -42,24 +42,29 @@
 {%- else -%}<span class="badge b-muted" title="无法判断登录状态（检测超时、失败或已关闭），详情见健康检查结果">未知</span>{%- endif -%}
 {%- endmacro %}
 
+{#- Quota of one agent as labelled progress bars. Plain elements only: CSP forbids inline styles. -#}
 {% macro quota_cell(h) -%}
 {%- set q = h.get("quota") if h else None -%}
 {%- if not h or h.status in ("disabled", "not_installed", "config_error", "auth_required") or not q -%}<span class="badge b-muted">—</span>
-{%- elif not q.get("supported") -%}<span class="badge b-muted" title="{{ q.get('note') or '' }}">不支持</span><div class="small muted">{{ q.get("note") or "" }}</div>
-{%- elif not q.get("windows") -%}<span class="badge b-muted" title="{{ q.get('note') or '' }}">查询失败</span><div class="small muted break">{{ q.get("note") or "" }}</div>
+{%- elif not q.get("supported") -%}<span class="badge b-muted" title="{{ q.get('note') or '' }}">不支持</span>{% if q.get("note") %}<div class="note">{{ q.get("note") }}</div>{% endif %}
+{%- elif not q.get("windows") -%}<span class="badge b-muted" title="{{ q.get('note') or '' }}">查询失败</span><div class="note">{{ q.get("note") or "" }}</div>
 {%- else -%}
-  {%- if q.get("exhausted") -%}<span class="badge b-bad">额度已用完</span>{%- endif -%}
+<div class="quota-list">
+  {%- if q.get("exhausted") %}<div class="quota-flag"><span class="badge b-bad">额度已用完</span></div>{% endif -%}
   {%- for w in q.get("windows") -%}
   {%- set p = w.get("remaining_percent") -%}
-  <div class="small nowrap">
-    {{ w.get("label") }}：
-    {%- if p is not none -%}<span class="badge {{ 'b-bad' if p <= 0 else ('b-warn' if p < 20 else 'b-ok') }}">剩余 {{ p|round|int }}%</span>{%- endif -%}
-    {%- if w.get("remaining") %} <span class="muted">{{ w.get("remaining") }}</span>{%- endif -%}
-    {%- set r = w.get("resets_at") -%}
-    {%- if r %} <span class="muted">· {{ (r|localtime) if "T" in r else r }} 重置</span>{%- endif -%}
+  {%- set level = "bad" if p is not none and p <= 0 else ("warn" if p is not none and p < 20 else "ok") -%}
+  {%- set r = w.get("resets_at") -%}
+  <div class="qrow">
+    <span class="qlabel" title="{{ w.get("label") or "" }}">{{ w.get("label") }}</span>
+    {%- if p is not none -%}<progress class="qbar lv-{{ level }}" value="{{ p }}" max="100" aria-label="剩余 {{ p|round|int }}%">{{ p|round|int }}%</progress>
+    {%- else -%}<span class="qbar none"></span>{%- endif -%}
+    <span class="qval">{%- if p is not none -%}<span class="badge b-{{ level }}">剩余 {{ p|round|int }}%</span>{%- endif -%}</span>
+    {%- if w.get("remaining") or r -%}<span class="qmeta">{% if w.get("remaining") %}{{ w.get("remaining") }}{% endif %}{% if r %}{% if w.get("remaining") %} · {% endif %}{{ (r|localtime) if "T" in r else r }} 重置{% endif %}</span>{% endif -%}
   </div>
   {%- endfor -%}
-  {%- if q.get("note") %}<div class="small muted">{{ q.get("note") }}</div>{%- endif -%}
+</div>
+{%- if q.get("note") %}<div class="note">{{ q.get("note") }}</div>{% endif -%}
 {%- endif -%}
 {%- endmacro %}
 {% macro yesno(value, yes="是", no="否") -%}
