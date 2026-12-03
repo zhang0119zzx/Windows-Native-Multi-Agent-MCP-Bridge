@@ -32,7 +32,7 @@ def spec(repo: Path, agent: str, **kw) -> TaskSpec:
 
 
 async def test_project_workers_and_default_profile_are_enforced(tmp_path: Path, git_repo: Path) -> None:
-    config = project_config(tmp_path, git_repo, default_permission_profile="workspace_write")
+    config = project_config(tmp_path, git_repo, default_permission_profile="workspace_write", delegation_policy="solo")
     mgr = make_manager(config)
     mgr.project_id, mgr.project = "demo", config.projects["demo"]
     await mgr.start()
@@ -53,6 +53,9 @@ async def test_project_workers_and_default_profile_are_enforced(tmp_path: Path, 
         assert agents["fake3"]["project_worker"] is False
         listing = mgr.list_agents()
         assert listing["project"]["workers"] == ["fake1", "fake2"] and listing["default_permission_profile"] == "workspace_write"
+        assert listing["project"]["delegation_policy"]["mode"] == "solo"
+        assert listing["project"]["delegation_policy"]["enforcement"] == "advisory_only"
+        assert (await mgr.get_productivity_summary(str(git_repo), None, 100))["policy"]["mode"] == "solo"
         health = await mgr.health(None)
         assert health["bridge"]["project"]["id"] == "demo" and health["bridge"]["config_digest"] == "abc123"
         inst = [i for i in mgr.storage.list_instances() if i["instance_id"] == mgr.instance_id][0]
@@ -103,7 +106,7 @@ async def test_project_from_repository_mode_for_user_level_registrations(tmp_pat
     git(stranger, "init", "-q", "-b", "main")
     config = fake_config(tmp_path, fake3=AgentConfig(adapter="fake_adapter:FakeAdapter"))
     config.projects = {
-        "mine": ProjectConfig(path=str(git_repo), supervisor="sup", workers=["fake1"], default_permission_profile="workspace_write"),
+        "mine": ProjectConfig(path=str(git_repo), supervisor="sup", workers=["fake1"], default_permission_profile="workspace_write", delegation_policy="speed"),
         "theirs": ProjectConfig(path=str(other_repo), supervisor="codex", workers=["fake1"]),
         "unset": ProjectConfig(path=str(stranger), workers=["fake1"]),
     }
@@ -146,6 +149,10 @@ async def test_project_from_repository_mode_for_user_level_registrations(tmp_pat
         await wait_for(mgr, out["task_id"])
         info = mgr.list_agents()["project"]
         assert info["mode"] == "from_repository" and [p["id"] for p in info["projects"]] == ["mine"]
+        assert info["projects"][0]["delegation_policy"]["mode"] == "speed"
+        assert (await mgr.get_productivity_summary(str(git_repo), None, 100))["policy"]["mode"] == "speed"
+        with pytest.raises(BridgeError):
+            await mgr.get_productivity_summary(str(other_repo), None, 100)
         inst = [i for i in mgr.storage.list_instances() if i["instance_id"] == mgr.instance_id][0]
         assert inst["project"] == "@repository"
         # the worker is removed from the project; a restarted server refuses retry/resume

@@ -12,7 +12,7 @@ from typing import Any
 from ..models import TaskRecord, TaskStatus, iso, utcnow
 from ..scheduler.lifecycle import ACTIVE_STATES, predecessors
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -80,6 +80,27 @@ CREATE TABLE IF NOT EXISTS instances (
     project TEXT,
     config_path TEXT,
     config_digest TEXT
+);
+
+-- Additive v5 tables: no changes to old task rows or lifecycle state.
+CREATE TABLE IF NOT EXISTS task_acceptance (
+    task_id TEXT PRIMARY KEY,
+    supervisor TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('accepted', 'rejected')),
+    evidence TEXT NOT NULL,
+    reported_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workflow_reports (
+    workflow_id TEXT PRIMARY KEY,
+    repository TEXT NOT NULL COLLATE NOCASE,
+    supervisor TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_scope ON workflow_reports(repository, supervisor, recorded_at);
+CREATE TABLE IF NOT EXISTS workflow_tasks (
+    task_id TEXT PRIMARY KEY,
+    workflow_id TEXT NOT NULL
 );
 """
 
@@ -244,6 +265,94 @@ class Storage:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM tasks WHERE workspace = ?", (workspace,)).fetchall()
         return [self._decode(r) for r in rows]
+
+    # ------------------------------------------------------------------ productivity telemetry
+    def get_acceptance(self, task_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM task_acceptance WHERE task_id = ?", (task_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def record_acceptance(self, task_id: str, supervisor: str, status: str, evidence: str) -> dict[str, Any]:
+        """One verdict per terminal attempt. Identical reports are idempotent; do not rewrite history."""
+        from ..errors import BridgeError
+
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO task_acceptance VALUES (?, ?, ?, ?, ?)",
+                (task_id, supervisor, status, evidence, iso(utcnow())),
+            )
+            row = self.get_acceptance(task_id)
+        if not row or any(row[k] != v for k, v in {
+            "supervisor": supervisor, "status": status, "evidence": evidence,
+        }.items()):
+            raise BridgeError("report_conflict", "task already has a different acceptance report")
+        return row
+
+    def record_workflow(self, repository: str, supervisor: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Atomically save an immutable report and claim each attempt exactly once across workflows."""
+        from ..errors import BridgeError
+
+        workflow_id = payload["workflow_id"]
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT * FROM workflow_reports WHERE workflow_id = ?", (workflow_id,)
+                ).fetchone()
+                if row:
+                    if (row["repository"].casefold() != repository.casefold()
+                            or row["supervisor"] != supervisor or row["payload"] != encoded):
+                        raise BridgeError("report_conflict", "workflow_id already has a different report")
+                    recorded_at = row["recorded_at"]
+                else:
+                    for task_id in payload["task_ids"]:
+                        if self._conn.execute("SELECT 1 FROM workflow_tasks WHERE task_id = ?", (task_id,)).fetchone():
+                            raise BridgeError("report_conflict", "a worker attempt already belongs to a workflow")
+                    recorded_at = iso(utcnow())
+                    self._conn.execute(
+                        "INSERT INTO workflow_reports VALUES (?, ?, ?, ?, ?)",
+                        (workflow_id, repository, supervisor, recorded_at, encoded),
+                    )
+                    self._conn.executemany(
+                        "INSERT INTO workflow_tasks VALUES (?, ?)",
+                        [(task_id, workflow_id) for task_id in payload["task_ids"]],
+                    )
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+        return {"workflow_id": workflow_id, "recorded_at": recorded_at}
+
+    def list_workflows(self, repository: str, supervisor: str, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
+        with self._lock:
+            params = (repository, supervisor)
+            where = "WHERE repository = ? COLLATE NOCASE AND supervisor = ?"
+            total = self._conn.execute(f"SELECT COUNT(*) FROM workflow_reports {where}", params).fetchone()[0]
+            rows = self._conn.execute(
+                f"SELECT * FROM workflow_reports {where} ORDER BY recorded_at DESC, workflow_id DESC LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            ).fetchall()
+        return [{**json.loads(row["payload"]), "recorded_at": row["recorded_at"]} for row in rows], int(total)
+
+    def workflow_acceptances(self, workflow_ids: list[str], supervisor: str) -> dict[str, str]:
+        """Read verdicts for a bounded sample, scoped to the reporting supervisor."""
+        if not workflow_ids:
+            return {}
+        if len(workflow_ids) > 200:
+            raise ValueError("at most 200 workflow IDs")
+        marks = ", ".join("?" for _ in workflow_ids)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT a.task_id, a.status FROM task_acceptance a "
+                f"JOIN workflow_tasks t ON t.task_id = a.task_id "
+                f"JOIN workflow_reports w ON w.workflow_id = t.workflow_id "
+                f"WHERE t.workflow_id IN ({marks}) AND a.supervisor = ? AND w.supervisor = ?",
+                (*workflow_ids, supervisor, supervisor),
+            ).fetchall()
+        return {row["task_id"]: row["status"] for row in rows}
 
     # ------------------------------------------------------------------ events
     def add_event(self, task_id: str, agent: str, event_type: str, payload: dict[str, Any]) -> str:

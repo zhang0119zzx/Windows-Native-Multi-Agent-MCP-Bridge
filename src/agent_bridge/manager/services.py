@@ -21,6 +21,7 @@ from ..config import (
     AGENT_ID_RE,
     DEFAULT_MANAGER_PORT,
     DEFAULT_PROFILE_CHOICES,
+    DELEGATION_POLICIES,
     EFFORT_NAME_RE,
     MODEL_NAME_RE,
     PROJECT_ID_RE,
@@ -32,6 +33,7 @@ from ..config import (
 )
 from ..errors import BridgeError
 from ..models import TaskRecord, iso, utcnow
+from ..productivity import policy_advice
 from ..security.permissions import ensure_no_dangerous_args, redact_obj
 from ..workspace.git_worktree import WorktreeManager, run_git
 from .config_store import agents_table, child, set_value
@@ -515,6 +517,12 @@ def update_project(doc: TOMLDocument, config: BridgeConfig, project_id: str, for
     set_value(table, "supervisor", supervisor)
     table["workers"] = list(dict.fromkeys(workers))
     set_value(table, "default_permission_profile", profile)
+    # Older forms/clients may omit the field: preserve an existing preference.
+    if "delegation_policy" in form:
+        policy = str(form.get("delegation_policy") or "").strip()
+        if policy not in DELEGATION_POLICIES:
+            raise BridgeError("invalid_argument", f"未知协作策略 {policy!r}")
+        set_value(table, "delegation_policy", policy)
 
 
 def delete_project(doc: TOMLDocument, project_id: str) -> None:
@@ -612,6 +620,7 @@ def supervisor_prompt(config: BridgeConfig, project_id: str, project: ProjectCon
         f"- 你的身份（Supervisor）：`{project.supervisor or '（未选择）'}`\n"
         f"- 可派发的 Worker：{workers}。AgentBridge 会拒绝派发给其他 Agent（`worker_not_allowed`）。\n"
         f"- 未指定 `permission_profile` 时使用：`{profile}`\n"
+        f"- 项目协作策略（建议，不改变权限）：`{project.delegation_policy}`。{policy_advice(project.delegation_policy)['guidance']}\n"
         "- 决定派发后，先调用 `list_agents` 确认 Worker 当前是否可派发、支持哪些权限档位。\n"
     )
     return f"{header}\n{body}\n" if body else header

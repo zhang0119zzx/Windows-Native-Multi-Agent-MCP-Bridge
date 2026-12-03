@@ -127,6 +127,10 @@ class ManagerSettings(_Strict):
     port: int = Field(DEFAULT_MANAGER_PORT, ge=1024, le=65535)
 
 
+DelegationPolicy = Literal["adaptive", "solo", "economy", "speed", "quality"]
+DELEGATION_POLICIES = ("adaptive", "solo", "economy", "speed", "quality")
+
+
 class ProjectConfig(_Strict):
     """A repository whose MCP registration passes ``--project <id>``.
 
@@ -140,6 +144,7 @@ class ProjectConfig(_Strict):
     supervisor: str | None = None
     workers: list[str] = Field(default_factory=list, max_length=64)
     default_permission_profile: str | None = None
+    delegation_policy: DelegationPolicy = "adaptive"
 
     @field_validator("supervisor")
     @classmethod
