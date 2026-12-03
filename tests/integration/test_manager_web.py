@@ -319,6 +319,40 @@ def test_project_add_select_roles_and_prompt(env) -> None:
     assert env.repo.is_dir()
 
 
+def test_project_productivity_policy_and_scope(env) -> None:
+    r = post(env, "/projects", {"path": str(env.repo)})
+    pid = r.headers["location"].rsplit("/", 1)[1]
+    url = f"/projects/{pid}"
+    fields = [("supervisor", "kiro"), ("workers", "fake1"), ("delegation_policy", "economy")]
+    assert post(env, url, fields).status_code == 303
+    assert toml(env)["projects"][pid]["delegation_policy"] == "economy"
+    assert "查看生产力与历史表现" in env.client.get(url).text
+    assert "暂无整单样本" in env.client.get(url + "/productivity").text
+    # Existing clients may omit the policy, and invalid choices must not change config.
+    post(env, url, [("supervisor", "kiro"), ("workers", "fake1")])
+    assert toml(env)["projects"][pid]["delegation_policy"] == "economy"
+    before = env.path.read_bytes()
+    assert "未知协作策略" in flash_of(env, post(env, url, [("supervisor", "kiro"), ("delegation_policy", "invalid")]))
+    assert env.path.read_bytes() == before
+    assert post(env, url, fields, token=False).status_code == 403
+    for wid, supervisor, repository, task_type in [
+        ("visible", "kiro", str(env.repo), "<script>visible</script>"),
+        ("other-supervisor", "codex", str(env.repo), "hidden-supervisor"),
+        ("other-repo", "kiro", str(env.tmp / "elsewhere"), "hidden-repo"),
+    ]:
+        env.mgr.storage.record_workflow(repository, supervisor, {
+            "workflow_id": wid, "task_ids": [], "task_type": task_type, "mode": "solo",
+            "complexity": "small", "result": "accepted", "elapsed_seconds": 10, "attempts": [],
+        })
+    page = env.client.get(url + "/productivity")
+    assert page.status_code == 200
+    assert "&lt;script&gt;visible&lt;/script&gt;" in page.text
+    assert "<script>visible</script>" not in page.text
+    assert "hidden-supervisor" not in page.text and "hidden-repo" not in page.text
+    assert "暂无整单样本" in env.client.get(url + "/productivity?task_type=no-match").text
+    assert env.path.read_bytes() == before
+
+
 # --------------------------------------------------------------------------- tasks
 
 

@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}生产力与历史表现{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>生产力与历史表现</h1>
+  <div class="sub"><a href="/projects/{{ pid }}">{{ p.display_name }}</a> / {{ p.supervisor or "未选择 Supervisor" }}</div></div></div>
+<div class="card">
+  <h2>当前协作策略：{{ policy.mode }}</h2>
+  <p>{{ policy.guidance }}</p>
+  <p class="help">仅作决策建议；不改变权限或自动选择 Agent。<a href="/projects/{{ pid }}">返回项目配置</a></p>
+</div>
+<div class="card">
+  <h2>数据范围</h2>
+  <form method="get" action="/projects/{{ pid }}/productivity">
+    <label class="field"><span>任务类型（精确匹配，留空为全部）</span><input name="task_type" maxlength="100" value="{{ task_type }}"></label>
+    <button class="btn btn-sm">筛选</button>
+  </form>
+  <p>总记录 {{ history.total_reports }} · 最近样本 {{ history.sampled_reports }}（上限 {{ history.sample_limit }}）· 匹配 {{ history.matched_reports }}</p>
+  {% if history.oldest_sample %}<p class="help">{{ history.oldest_sample|localtime }} 至 {{ history.newest_sample|localtime }}</p>{% endif %}
+  <p class="help">先取最近样本再筛选。样本为 Supervisor 上报，不能证明因果收益；未知数据不计为零。按样本量展示，非性能排名。</p>
+  {% if not history.matched_reports %}<p>暂无整单样本。可选用 report_workflow_result 记录代表性开发任务；无需额外执行任务。</p>{% endif %}
+</div>
+{% if history.workflow_groups %}
+<div class="card"><h2>整单开发表现</h2>
+  <p class="help">分组依据任务类型、难度、执行方式、Supervisor 模型及思考强度。显示 {{ history.workflow_groups|length }}/{{ history.workflow_group_count }} 组；时间单位：秒。吞吐仅在所有组内耗时已知时计算。</p>
+  {% for g in history.workflow_groups %}
+  <div class="section-sep"></div>
+  <h3>{{ g.task_type }} / {{ g.complexity }} / {{ g.mode }}</h3>
+  <p class="small muted">模型 {{ g.supervisor_model or "未知" }} · 思考强度 {{ g.supervisor_effort or "未知" }} · 最近 {{ g.latest_report|localtime }}</p>
+  <table class="small">
+    <tr><th>样本</th><th>验收通过 / 拒绝 / 放弃</th><th>首次通过 / 已知</th><th>耗时中位数 / 已知</th></tr>
+    <tr><td>{{ g.samples }}</td><td>{{ g.accepted }} / {{ g.rejected }} / {{ g.abandoned }}</td><td>{{ g.first_pass_accepted }} / {{ g.first_pass_known }}</td>
+      <td>{{ g.elapsed.median|round(2) if g.elapsed.median is not none else "—" }} / {{ g.elapsed.known }}</td></tr>
+    <tr><th>有效交付 / 小时</th><th>返工中位数 / 已知</th><th>人工干预中位数 / 已知</th><th>主 Agent 用量已知</th></tr>
+    <tr><td>{{ g.accepted_per_hour|round(2) if g.accepted_per_hour is not none else "—" }}</td>
+      <td>{{ g.rework.median if g.rework.median is not none else "—" }} / {{ g.rework.known }}</td>
+      <td>{{ g.human_interventions.median if g.human_interventions.median is not none else "—" }} / {{ g.human_interventions.known }}</td>
+      <td>{{ g.supervisor_usage_known }} / {{ g.samples }}</td></tr>
+  </table>
+  {% if g.supervisor_native_metrics %}
+  <p class="small muted">原生用量（中位数 / 已知样本）：{% for v in g.supervisor_native_metrics %}{{ v.unit }}{% if v.meter %}（{{ v.meter }}）{% endif %} {{ v.median|round(3) }} / {{ v.known }}{% if not loop.last %}；{% endif %}{% endfor %}</p>
+  {% endif %}
+  {% endfor %}
+</div>
+{% endif %}
+{% if history.worker_groups %}
+<div class="card"><h2>Worker 单次尝试</h2>
+  <p class="help">显示 {{ history.worker_groups|length }}/{{ history.worker_group_count }} 组。仅包含整单报告关联的尝试；执行成功不是验收成功。模型/思考强度为派发时的显式覆盖值，未知默认不等于某个模型。用量仅展示覆盖率。</p>
+  {% for g in history.worker_groups %}
+  <div class="section-sep"></div>
+  <h3>{{ g.agent }} / {{ g.task_type }} / {{ g.complexity }}</h3>
+  <p class="small muted">模型 {{ g.model_override or "默认（未知）" }} · 思考强度 {{ g.effort_override or "默认（未知）" }}</p>
+  <table class="small">
+    <tr><th>尝试</th><th>执行成功</th><th>独立验收通过 / 已审查</th><th>恢复 / 重试</th></tr>
+    <tr><td>{{ g.attempts }}</td><td>{{ g.execution_succeeded }}</td><td>{{ g.accepted }} / {{ g.reviewed }}</td><td>{{ g.resume_or_retry }}</td></tr>
+    <tr><th>排队中位数 / 已知</th><th>运行中位数 / 已知</th><th>用量已知</th><th>未审查</th></tr>
+    <tr><td>{{ g.queue.median|round(2) if g.queue.median is not none else "—" }} / {{ g.queue.known }}</td>
+      <td>{{ g.run.median|round(2) if g.run.median is not none else "—" }} / {{ g.run.known }}</td><td>{{ g.usage_known }} / {{ g.attempts }}</td><td>{{ g.attempts - g.reviewed }}</td></tr>
+  </table>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

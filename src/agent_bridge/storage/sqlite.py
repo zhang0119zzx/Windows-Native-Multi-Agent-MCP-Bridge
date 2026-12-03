@@ -337,6 +337,23 @@ class Storage:
             ).fetchall()
         return [{**json.loads(row["payload"]), "recorded_at": row["recorded_at"]} for row in rows], int(total)
 
+    def workflow_acceptances(self, workflow_ids: list[str], supervisor: str) -> dict[str, str]:
+        """Read verdicts for a bounded sample, scoped to the reporting supervisor."""
+        if not workflow_ids:
+            return {}
+        if len(workflow_ids) > 200:
+            raise ValueError("at most 200 workflow IDs")
+        marks = ", ".join("?" for _ in workflow_ids)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT a.task_id, a.status FROM task_acceptance a "
+                f"JOIN workflow_tasks t ON t.task_id = a.task_id "
+                f"JOIN workflow_reports w ON w.workflow_id = t.workflow_id "
+                f"WHERE t.workflow_id IN ({marks}) AND a.supervisor = ? AND w.supervisor = ?",
+                (*workflow_ids, supervisor, supervisor),
+            ).fetchall()
+        return {row["task_id"]: row["status"] for row in rows}
+
     # ------------------------------------------------------------------ events
     def add_event(self, task_id: str, agent: str, event_type: str, payload: dict[str, Any]) -> str:
         ts = iso(utcnow())

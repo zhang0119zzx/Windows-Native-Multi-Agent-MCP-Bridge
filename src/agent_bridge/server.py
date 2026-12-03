@@ -30,6 +30,7 @@ from .adapters.registry import AgentRegistry
 from .config import AGENT_ID_RE, PROJECT_ID_RE, BridgeConfig, load_config
 from .errors import BridgeError
 from .models import TaskSpec, WorkflowReport
+from .productivity import policy_advice
 from .scheduler.manager import TaskManager
 from .security.permissions import ENV_PROJECT, ENV_SUPERVISOR
 from .storage.sqlite import Storage
@@ -114,7 +115,13 @@ def build_server(app: App) -> MCPServer:
             await app.manager.shutdown()
             app.storage.close()
 
-    mcp = MCPServer("agent-bridge", version=__version__, instructions=INSTRUCTIONS, lifespan=lifespan)
+    instructions = INSTRUCTIONS
+    if app.manager.project is not None:
+        advice = policy_advice(app.manager.project.delegation_policy)
+        instructions += "\nProject delegation preference (advisory): " + advice["mode"] + ". " + advice["guidance"]
+    elif app.manager.project_from_repository:
+        instructions += "\nFor candidate delegation, list_agents reports each project's delegation preference."
+    mcp = MCPServer("agent-bridge", version=__version__, instructions=instructions, lifespan=lifespan)
     m = app.manager
 
     @mcp.tool()
@@ -291,6 +298,14 @@ def build_server(app: App) -> MCPServer:
         """Read paginated productivity records for this supervisor and repository.
         Compare similar accepted work; do not treat observational samples as proof of speedup."""
         return await _call(lambda: m.list_workflow_results(repository, limit, offset))
+
+    @mcp.tool()
+    async def get_productivity_summary(repository: str, task_type: str | None = None, limit: int = 100) -> dict[str, Any]:
+        """Optional bounded historical statistics for this supervisor and repository.
+        Use only for meaningful delegation decisions; prefer an exact task_type if known.
+        Observational samples are not rankings, causal speedups or automatic scheduling rules.
+        Returns project policy preference, acceptance coverage, time and native usage coverage."""
+        return await _call(lambda: m.get_productivity_summary(repository, task_type, limit))
 
     return mcp
 

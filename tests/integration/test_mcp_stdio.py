@@ -25,7 +25,7 @@ EXPECTED_TOOLS = {
     "list_agents", "health_check", "dispatch_task", "dispatch_batch", "list_tasks", "get_task_status",
     "get_task_result", "get_task_logs", "wait_tasks", "cancel_task", "get_task_diff", "resume_task",
     "send_message", "retry_task", "cleanup_workspace",
-    "report_task_acceptance", "report_workflow_result", "list_workflow_results",
+    "report_task_acceptance", "report_workflow_result", "list_workflow_results", "get_productivity_summary",
 }
 
 
@@ -168,6 +168,12 @@ async def test_full_tool_surface_over_stdio(tmp_path: Path, git_repo: Path) -> N
                 "elapsed_seconds": 42, "first_pass_accepted": True}
         await call(client, "report_workflow_result", {"report": solo})
         assert (await call(client, "list_workflow_results", {"repository": str(git_repo)}))["total"] == 2
+        history = await call(client, "get_productivity_summary", {"repository": str(git_repo), "task_type": "feature"})
+        assert history["policy"]["mode"] == "adaptive"
+        assert history["matched_reports"] == 2 and history["sampled_reports"] == 2
+        assert sum(g["samples"] for g in history["workflow_groups"]) == 2
+        assert sum(g["attempts"] for g in history["worker_groups"]) == 5
+        assert sum(g["reviewed"] for g in history["worker_groups"]) == 1
 
 
 async def test_supervisor_cannot_dispatch_to_itself_over_stdio(tmp_path: Path, git_repo: Path) -> None:

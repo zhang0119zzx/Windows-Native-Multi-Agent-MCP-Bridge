@@ -45,6 +45,15 @@
         <option value="">使用全局默认（{{ global_profile }}）</option>
         {% for prof in PROFILES %}<option value="{{ prof }}" {{ 'selected' if prof == p.default_permission_profile else '' }}>{{ PROFILE_LABELS[prof] }}</option>{% endfor %}
       </select></label>
+    <div class="section-sep"></div>
+    <label class="field"><span>协作策略（决策建议）</span>
+      <select name="delegation_policy">
+        {% for value, label in [('adaptive','净收益优先（默认）'),('solo','优先自做'),('economy','节约额度 / 成本'),('speed','缩短交付时间'),('quality','质量优先')] %}
+        <option value="{{ value }}" {{ 'selected' if p.delegation_policy == value else '' }}>{{ label }}</option>
+        {% endfor %}
+      </select></label>
+    <p class="help">策略仅向 Supervisor 提供建议，不自动派发、阻止派发或调整权限。净收益不明确仍默认自做。若要禁止项目派发，请取消全部 Worker 选择。保存后重连 MCP。</p>
+    <a href="/projects/{{ pid }}/productivity" class="btn btn-sm">查看生产力与历史表现</a>
   </div>
   </form>
 

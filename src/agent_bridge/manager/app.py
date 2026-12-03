@@ -38,6 +38,7 @@ from ..scheduler.lifecycle import ACTIVE_STATES
 from ..scheduler.manager import TaskManager
 from ..security.permissions import redact
 from ..storage.sqlite import Storage
+from ..productivity import policy_advice, productivity_summary
 from ..workspace.git_worktree import BRANCH_PREFIX, run_git
 from . import services as svc
 from .config_store import ConfigStore
@@ -325,6 +326,23 @@ class ManagerApp:
             global_profile=config.security.default_permission_profile,
         )
 
+    async def project_productivity(self, request: Request) -> Response:
+        config = self.need_config(request, "projects")
+        if isinstance(config, Response):
+            return config
+        pid = request.path_params["project_id"]
+        project = config.projects.get(pid)
+        if project is None:
+            raise HTTPException(404, f"项目 {pid} 不存在")
+        task_type = (request.query_params.get("task_type") or "").strip()[:100] or None
+        history = productivity_summary(
+            self.storage, str(Path(project.path).resolve()), project.supervisor,
+            task_type=task_type, limit=100,
+        )
+        return self.render(request, "productivity.html", "projects", pid=pid, p=project,
+                           policy=policy_advice(project.delegation_policy), history=history,
+                           task_type=task_type or "")
+
     async def tasks(self, request: Request) -> Response:
         config = self.need_config(request, "tasks")
         if isinstance(config, Response):
@@ -467,7 +485,7 @@ class ManagerApp:
                      "点击「注册 MCP」；旧 Supervisor 的注册仍存在时，它启动的 Server 会拒绝派发（supervisor_mismatch），可以在下方卸载。"
                      "选择 Supervisor 不会启动对应的 IDE 或 Agent 会话。")
         else:
-            text += "Worker 与默认权限由该项目的 MCP Server 在启动时读取：" + RESTART_NOTE
+            text += "Worker、默认权限及协作策略由该项目的 MCP Server 在启动时读取：" + RESTART_NOTE
         return f"/projects/{pid}", "success", text
 
     async def project_register(self, request: Request, form: FormData) -> tuple[str | None, str, str]:
@@ -651,6 +669,7 @@ class ManagerApp:
             Route("/projects", self.projects),
             Route("/projects", a(self.project_create), methods=["POST"]),
             Route("/projects/{project_id}", self.project_detail),
+            Route("/projects/{project_id}/productivity", self.project_productivity),
             Route("/projects/{project_id}", a(self.project_update), methods=["POST"]),
             Route("/projects/{project_id}/register", a(self.project_register), methods=["POST"]),
             Route("/projects/{project_id}/unregister", a(self.project_unregister), methods=["POST"]),

@@ -7,7 +7,7 @@
 ```
 MCP Client (Supervisor)
    │ stdio JSON-RPC
-server.py ────────── 18 个 MCP Tools；BridgeError → "[code] message"
+server.py ────────── 19 个 MCP Tools；BridgeError → "[code] message"
    │
 scheduler/manager.py  TaskManager：校验 → 入库(queued) → asyncio Task
    │                    Agent 信号量 → 全局信号量 → starting → worktree → adapter.run() → 终态

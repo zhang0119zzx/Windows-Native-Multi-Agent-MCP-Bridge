@@ -64,6 +64,7 @@ scripts\doctor.ps1 -McpTest                                                     
 | `cleanup_workspace` | 删除 Bridge 创建的 worktree（可选删除分支），有未提交修改时需要 `force` |
 | `report_task_acceptance` | 可选：持久化主 Agent 对终态尝试的独立验收（不改变执行状态） |
 | `report_workflow_result` / `list_workflow_results` | 可选：按仓库和 Supervisor 记录、查询代表性整单的自做/协作用量与质量 |
+| `get_productivity_summary` | 可选：查询项目协作策略及有限历史样本的分组统计，不自动推荐或派发 |
 
 错误以 `[错误码] 说明` 返回，例如 `[self_dispatch_forbidden]`、`[recursive_dispatch_forbidden]`、`[workspace_dirty]`、`[capability_not_supported]`。
 
@@ -72,6 +73,12 @@ scripts\doctor.ps1 -McpTest                                                     
 对代表性任务记录 `WorkflowReport`：自做（solo）、纯委托（delegated）或混合（mixed），整单实际耗时、最终验收、首次验收、返工及人工干预；Supervisor 用量按平台原口径上报，未知留 null。Worker 用量、排队和执行时间由已有任务记录提取，不重复执行任务、不额外调用模型。请包含失败和取消的尝试及 resume/retry 的父任务。每个尝试只能归属一个整单；使用稳定的 workflow_id，重复提交相同记录不会重复计数。验收和整单记录均为不可变报告，冲突提交会被拒绝。
 
 数据库自动添加 v5 数据表，旧任务仍可读取。新派发记录派发者，其他 Supervisor 不能为已知属于不同派发者的尝试上报；旧任务的派发者可能未知。记录属于当前 Supervisor 和仓库，仅用于观察；不能把不同单位相加，也不能将非随机样本直接当作加速率。没有自动测量主 Agent 的 Token 或端到端耗时，也没有强制收益门控。
+
+### 自适应协作与 Manager（建议模式）
+
+项目配置新增 `delegation_policy`：adaptive（默认，净收益优先）、solo（优先自做）、economy（成本/稀缺额度）、speed（时间）、quality（质量）。可在 Manager 项目页保存；项目级 MCP 或按仓库匹配的用户级 MCP 读取策略，重连后生效。它是偏好提示，不是强制派发门控；要禁止某项目的派发，应取消该项目的所有 Worker。未限定项目的旧注册仍用默认 adaptive。
+
+项目页的「生产力与历史表现」和 `get_productivity_summary` 共用同一只读统计：当前仓库与 Supervisor 最近最多 200 条整单样本（Manager 默认 100），可按 task_type 精确筛选；区分整单执行方式和 Worker 尝试，显示验收覆盖、时间、返工与原生用量覆盖。分组最多展示 30 行，以样本量排序仅用于展示；不做能力排名、跨单位换算或自动选模型。数据稀少或口径不明时继续采用净收益判断。Benchmark 的独立 manifest 尚未自动导入生产数据库，真实效果仍需实测。
 
 ## 权限档位
 

@@ -47,6 +47,7 @@ from ..security.permissions import (
 )
 from ..sessions.manager import SessionManager
 from ..storage.sqlite import Storage
+from ..productivity import policy_advice, productivity_summary
 from ..workspace.git_worktree import WorktreeManager, run_git
 from .lifecycle import ACTIVE_STATES, TERMINAL_STATES
 
@@ -748,6 +749,18 @@ class TaskManager:
         return {"total": total, "offset": max(offset, 0), "workflows": items,
                 "note": "Reported samples, not a causal benchmark. Missing usage/times are unknown; native units are not summed."}
 
+    async def get_productivity_summary(self, repository: str, task_type: str | None, limit: int) -> dict[str, Any]:
+        info = await self.worktrees.inspect_repository(repository)
+        root = str(info.toplevel)
+        supervisor = self._guard_telemetry(root)
+        _, _, project = self._project_scope(root)
+        policy = project.delegation_policy if project else "adaptive"
+        return {
+            "repository": root, "supervisor": supervisor,
+            "policy": policy_advice(policy),
+            **productivity_summary(self.storage, root, supervisor, task_type=task_type, limit=limit),
+        }
+
     def list_tasks(self, agent: str | None, status: str | None, limit: int, offset: int) -> dict[str, Any]:
         statuses = [TaskStatus(status).value] if status else None
         tasks, total = self.storage.list_tasks(agent=agent, statuses=statuses, limit=min(max(limit, 1), 200), offset=max(offset, 0))
@@ -1069,7 +1082,8 @@ class TaskManager:
                         "(supervisor = this server) accept tasks, and only for their workers",
                 "projects": [
                     {"id": pid, "name": p.display_name, "path": p.path, "workers": list(p.workers),
-                     "default_permission_profile": p.default_permission_profile or self.config.security.default_permission_profile}
+                     "default_permission_profile": p.default_permission_profile or self.config.security.default_permission_profile,
+                     "delegation_policy": policy_advice(p.delegation_policy)}
                     for pid, p in self._supervised_projects().items()
                 ],
             }
@@ -1085,6 +1099,7 @@ class TaskManager:
             "supervisor": self.project.supervisor,
             "workers": list(self.project.workers),
             "default_permission_profile": self.default_profile(),
+            "delegation_policy": policy_advice(self.project.delegation_policy),
             "note": "only the listed workers can receive tasks from this server",
         }
 
