@@ -107,6 +107,8 @@ $env:AGENT_BRIDGE_REAL_CONFIG = "$env:LOCALAPPDATA\AgentBridge\agents.toml"
 uv run pytest -m real_agent -v                  # 真实 Agent 测试（会消耗额度）
 ```
 
+独立的生产力对照实验（不自动调用真实 Agent）：见 [docs/productivity-benchmark.md](docs/productivity-benchmark.md)。使用同一初始提交、同一验收标准，比较 solo / eager / adaptive，保留失败、放弃及未知用量。
+
 ## 文档
 
 - [docs/quickstart.md](docs/quickstart.md) 快速开始（面向普通用户）
