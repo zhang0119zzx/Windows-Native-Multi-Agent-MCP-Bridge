@@ -62,8 +62,21 @@ async def call_error(client: Client, name: str, args: dict) -> str:
 
 async def test_full_tool_surface_over_stdio(tmp_path: Path, git_repo: Path) -> None:
     async with Client(server_params(tmp_path), read_timeout_seconds=60) as client:
-        tools = {t.name for t in (await client.list_tools()).tools}
-        assert tools == EXPECTED_TOOLS
+        tool_defs = {t.name: t for t in (await client.list_tools()).tools}
+        assert set(tool_defs) == EXPECTED_TOOLS
+
+        # Guard the critical guidance at the actual MCP boundary, not just in AGENTS.md.
+        for name, phrases in {
+            "dispatch_task": ("direct execution", "net benefit", "acceptance criteria"),
+            "dispatch_batch": ("fewest workers", "critical path"),
+            "wait_tasks": ("next useful work", "takeover"),
+            "get_task_result": ("not acceptance", "unknown"),
+            "resume_task": ("fixing it yourself", "targeted rework"),
+            "retry_task": ("partial work", "automatic retry loop"),
+        }.items():
+            description = " ".join((tool_defs[name].description or "").lower().split())
+            for phrase in phrases:
+                assert phrase in description, (name, phrase)
 
         agents = await call(client, "list_agents", {})
         assert agents["supervisor"] == "sup"
