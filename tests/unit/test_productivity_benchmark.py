@@ -49,6 +49,14 @@ def test_report_keeps_failed_and_noncompliant_runs():
     manifest = {"repeats": 1, "runs": [run("solo", "accepted", 10, True),
                                       run("eager", "abandoned", 20, False),
                                       run("adaptive", "accepted", 8, True)]}
+    # Other cases remain planned, so unfinished coverage stays explicit.
+    manifest["runs"] += [
+        dict(case=case, repeat=1, arm=arm, state="planned")
+        for case in bench.CASES if case != "small-bug" for arm in bench.ARMS
+    ]
+    manifest["runs"][0]["supervisor_usage"] = [{"unit": "input_tokens", "value": 100}]
+    manifest["runs"][2]["supervisor_usage"] = [{"unit": "input_tokens", "value": 70},
+                                                {"unit": "credits", "value": 2}]
     summary = bench.summarize(manifest)
     eager = summary["groups"]["small-bug"]["eager"]
     assert eager["abandoned"] == 1 and eager["acceptance_rate_finished"] == 0
@@ -56,3 +64,7 @@ def test_report_keeps_failed_and_noncompliant_runs():
     pairs = [p for p in summary["paired_comparisons"] if p["case"] == "small-bug"]
     assert pairs[0]["seconds_saved"] is None
     assert pairs[1]["seconds_saved"] == 2
+    assert pairs[1]["supervisor_native_metric_deltas"] == [{"unit": "input_tokens", "meter": None, "saved": 30}]
+    assert pairs[0]["supervisor_native_metric_deltas"] == []
+    assert summary["groups"]["coupled"]["solo"]["finished"] == 0
+    assert summary["groups"]["small-bug"]["eager"]["supervisor_native_metrics"] == []

@@ -11,6 +11,7 @@ import statistics
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 ARMS = ("solo", "eager", "adaptive")
@@ -188,6 +189,37 @@ def finish(root: Path, manifest: dict, run: dict, abandoned: bool, usage: list |
     return run
 
 
+def metric_map(run: dict) -> dict[tuple[str, str | None], float]:
+    return {(m["unit"], m.get("meter")): m["value"] for m in (run.get("supervisor_usage") or [])}
+
+
+def summarize_usage(runs: list[dict]) -> list[dict]:
+    metrics = {}
+    for run in runs:
+        for key, value in metric_map(run).items():
+            metrics.setdefault(key, []).append(value)
+    return [{"unit": unit, "meter": meter, "known_runs": len(values), "finished_runs": len(runs),
+             "median": statistics.median(values), "observed_sum": sum(values),
+             "complete": len(values) == len(runs)}
+            for (unit, meter), values in sorted(metrics.items(), key=lambda x: (x[0][0], x[0][1] or ""))]
+
+
+def observed_overlap(attempts: list[dict]) -> bool | None:
+    """Whether recorded Worker execution intervals overlap, not whether useful work overlapped."""
+    intervals = []
+    incomplete = False
+    for attempt in attempts:
+        if attempt.get("started_at") and attempt.get("finished_at"):
+            intervals.append((datetime.fromisoformat(attempt["started_at"]),
+                              datetime.fromisoformat(attempt["finished_at"])))
+        else:
+            incomplete = True
+    if any(max(a[0], b[0]) < min(a[1], b[1])
+           for index, a in enumerate(intervals) for b in intervals[index + 1:]):
+        return True
+    return None if incomplete and len(attempts) > 1 else False
+
+
 def summarize(manifest: dict) -> dict:
     runs = manifest["runs"]
     groups = {}
@@ -209,6 +241,8 @@ def summarize(manifest: dict) -> dict:
                 "accepted_per_hour": (len(accepted) * 3600 / sum(r["elapsed_seconds"] for r in finished)
                                       if finished and sum(r["elapsed_seconds"] for r in finished) > 0 else None),
                 "supervisor_usage_known_runs": sum(r["supervisor_usage"] is not None for r in finished),
+                "supervisor_native_metrics": summarize_usage(finished),
+                "runs_with_observed_worker_overlap": sum(observed_overlap(r["attempts"]) is True for r in finished),
                 "worker_attempts": sum(len(r["attempts"]) for r in finished),
                 "worker_usage_known_attempts": sum(a["usage"] is not None for r in finished for a in r["attempts"]),
                 "first_check_known": sum(r["first_observed_check_passed"] is not None for r in finished),
@@ -223,9 +257,13 @@ def summarize(manifest: dict) -> dict:
                 other = block[arm]
                 valid = all(r["state"] == "finished" and r["result"] == "accepted" and r["policy_compliant"]
                             for r in (solo, other))
+                left, right = metric_map(solo), metric_map(other)
+                usage_deltas = [{"unit": unit, "meter": meter, "saved": left[(unit, meter)] - right[(unit, meter)]}
+                                for unit, meter in sorted(left.keys() & right.keys(), key=lambda k: (k[0], k[1] or ""))]
                 pairs.append({"case": case, "repeat": repeat, "comparison": arm + "_vs_solo",
                               "eligible": valid,
-                              "seconds_saved": solo["elapsed_seconds"] - other["elapsed_seconds"] if valid else None})
+                              "seconds_saved": solo["elapsed_seconds"] - other["elapsed_seconds"] if valid else None,
+                              "supervisor_native_metric_deltas": usage_deltas if valid else []})
     return {"groups": groups, "paired_comparisons": pairs,
             "note": "All finished runs, including failures and policy violations, count in group outcomes. "
                     "Paired time differences require both accepted and compliant. Missing usage is unknown; "
