@@ -115,13 +115,6 @@ async def test_full_tool_surface_over_stdio(tmp_path: Path, git_repo: Path) -> N
         assert verdict["source"] == "supervisor_reported"
         reviewed = await call(client, "get_task_result", {"task_id": task["task_id"]})
         assert reviewed["status"] == "succeeded" and reviewed["outcome"]["acceptance"]["status"] == "accepted"
-        report = {"workflow_id": "stdio-sample", "repository": str(git_repo), "task_type": "feature",
-                  "mode": "mixed", "result": "accepted", "task_ids": ids}
-        saved = await call(client, "report_workflow_result", {"report": report})
-        assert saved == await call(client, "report_workflow_result", {"report": report})
-        page = await call(client, "list_workflow_results", {"repository": str(git_repo)})
-        assert page["total"] == 1 and page["workflows"][0]["elapsed_seconds"] is None
-        assert len(page["workflows"][0]["attempts"]) == 2
         diff = await call(client, "get_task_diff", {"task_id": task["task_id"], "mode": "full"})
         assert "+print(1)" in diff["diff"]
         logs = await call(client, "get_task_logs", {"task_id": task["task_id"], "limit": 10})
@@ -151,6 +144,30 @@ async def test_full_tool_surface_over_stdio(tmp_path: Path, git_repo: Path) -> N
         assert "[unknown_agent]" in await call_error(client, "dispatch_task", {"agent": "ghost", "title": "t", "prompt": "p", "repository": str(git_repo)})
         assert "[invalid_argument]" in await call_error(client, "list_tasks", {"status": "bogus"})
         await call(client, "wait_tasks", {"task_ids": [retried["task_id"]], "timeout_seconds": 20})
+        all_ids = ids + [resumed["task_id"], retried["task_id"], long["task_id"]]
+        report = {"workflow_id": "stdio-sample", "repository": str(git_repo), "task_type": "feature",
+                  "mode": "mixed", "result": "accepted", "task_ids": all_ids}
+        saved = await call(client, "report_workflow_result", {"report": report})
+        assert saved == await call(client, "report_workflow_result", {"report": report})
+        page = await call(client, "list_workflow_results", {"repository": str(git_repo)})
+        assert page["total"] == 1 and page["workflows"][0]["elapsed_seconds"] is None
+        attempts = {a["task_id"]: a for a in page["workflows"][0]["attempts"]}
+        assert len(attempts) == 5
+        assert attempts[long["task_id"]]["status"] == "cancelled"
+        assert attempts[task["task_id"]]["acceptance"]["status"] == "accepted"
+        assert attempts[resumed["task_id"]]["parent_task_id"] == task["task_id"]
+        assert attempts[retried["task_id"]]["parent_task_id"] == ids[1]
+        assert attempts[task["task_id"]]["dispatch_supervisor"] == "sup"
+        assert "[report_conflict]" in await call_error(client, "report_workflow_result", {
+            "report": {**report, "workflow_id": "duplicate-attempts"},
+        })
+        assert "[invalid_argument]" in await call_error(client, "report_workflow_result", {
+            "report": {**report, "workflow_id": "missing-parent", "task_ids": [resumed["task_id"]]},
+        })
+        solo = {**report, "workflow_id": "solo-baseline", "mode": "solo", "task_ids": [],
+                "elapsed_seconds": 42, "first_pass_accepted": True}
+        await call(client, "report_workflow_result", {"report": solo})
+        assert (await call(client, "list_workflow_results", {"repository": str(git_repo)}))["total"] == 2
 
 
 async def test_supervisor_cannot_dispatch_to_itself_over_stdio(tmp_path: Path, git_repo: Path) -> None:

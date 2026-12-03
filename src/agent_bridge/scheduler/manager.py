@@ -377,6 +377,7 @@ class TaskManager:
         self.storage.add_event(record.task_id, record.agent, "task.created", {
             "title": record.title, "kind": record.kind, "permission_profile": record.permission_profile,
             "workspace_mode": record.workspace_mode, "parent_task_id": record.parent_task_id,
+            "dispatch_supervisor": self.supervisor,
             # what was enforced when the task was accepted; get_task_result shows this, not the current config
             "enforcement": adapter.describe_enforcement(record.permission_profile),
             "tuning": {"model": record.model, "reasoning_effort": record.reasoning_effort,
@@ -674,9 +675,17 @@ class TaskManager:
             raise BridgeError("repository_not_allowed", "repository is outside this supervisor's project scope")
         return self.supervisor
 
+    def _telemetry_dispatch_supervisor(self, record: TaskRecord, supervisor: str) -> str | None:
+        created, _ = self.storage.get_events(record.task_id, limit=1, event_types=["task.created"])
+        origin = created[0]["payload"].get("dispatch_supervisor") if created else None
+        if origin is not None and origin != supervisor:
+            raise BridgeError("supervisor_mismatch", "worker attempt was dispatched by a different supervisor")
+        return origin  # historical tasks may not have this field
+
     def report_task_acceptance(self, task_id: str, status: Literal["accepted", "rejected"], evidence: str) -> dict[str, Any]:
         r = self._get(task_id)
         supervisor = self._guard_telemetry(r.repository)
+        self._telemetry_dispatch_supervisor(r, supervisor)
         if not r.is_terminal:
             raise BridgeError("task_active", "only terminal worker attempts can be reviewed")
         if status not in ("accepted", "rejected") or not evidence.strip() or len(evidence) > 1000:
@@ -699,6 +708,7 @@ class TaskManager:
             r = self._get(task_id)
             if os.path.normcase(str(Path(r.repository).resolve())) != os.path.normcase(repository):
                 raise BridgeError("repository_not_allowed", "worker attempt belongs to a different repository")
+            origin = self._telemetry_dispatch_supervisor(r, supervisor)
             if not r.is_terminal:
                 raise BridgeError("task_active", "report after all worker attempts are terminal")
             if r.parent_task_id and r.parent_task_id not in ids:
@@ -706,6 +716,7 @@ class TaskManager:
             created, started, finished = map(_parse_iso, (r.created_at, r.started_at, r.finished_at))
             attempts.append({
                 "task_id": task_id, "agent": r.agent, "model": r.model, "reasoning_effort": r.reasoning_effort,
+                "dispatch_supervisor": origin,
                 "kind": r.kind, "parent_task_id": r.parent_task_id, "status": r.status.value,
                 "failure_kind": r.failure_kind, "base_commit": r.base_commit,
                 "queue_seconds": (started - created).total_seconds() if started and created else None,
@@ -718,7 +729,8 @@ class TaskManager:
         payload["attempts"] = attempts
         payload["source"] = {"workflow": "supervisor_reported", "attempts": "bridge_task_records"}
         # Do not persist conversation text or secrets in descriptive fields.
-        payload = redact_obj(payload)
+        for field in ("task_type", "evidence", "supervisor_model", "supervisor_reasoning_effort", "supervisor_usage"):
+            payload[field] = redact_obj(payload[field])
         return self.storage.record_workflow(repository, supervisor, payload)
 
     async def list_workflow_results(self, repository: str, limit: int, offset: int) -> dict[str, Any]:
