@@ -15,7 +15,7 @@ summary_max_chars = 4000
 # ---------------------------------------------------------------------------
 # Agents. The table name is the agent ID used in every MCP tool call.
 # Add, remove or disable entries freely; nothing else in AgentBridge changes.
-#   adapter     built-in "codex" | "kiro" | "antigravity", or "package.module:ClassName"
+#   adapter     built-in "codex" | "kiro" | "antigravity" | "codebuddy", or "package.module:ClassName"
 #   executable  name on PATH, absolute path, or a glob (newest match wins)
 #   permission_args.<profile>  override the CLI args used for a permission profile
 #   options     adapter-specific settings
@@ -55,6 +55,17 @@ max_concurrent_tasks = 1
 # options = { allow_unsandboxed_exec = false }
 # Full-command-line regexes allowed in restricted_exec (default: build/test commands, no chaining characters):
 # options = { exec_allow = ["npm (test|run build)( [^;&|<>`$]*)?"] }
+[agents.codebuddy]
+enabled = true
+adapter = "codebuddy"
+# Tencent CodeBuddy Code: npm install -g @tencent-ai/codebuddy-code, then run `codebuddy` once and /login.
+# (The CLI bundled inside WorkBuddy is not logged in on its own, so it is not used.)
+# Not on PATH -> falls back to %APPDATA%\npm\codebuddy.cmd
+executable = "codebuddy"
+max_concurrent_tasks = 1
+# Profiles: read_only, workspace_write. restricted_exec is refused: CodeBuddy has no local OS sandbox on Windows.
+# workspace_write edits are approved by an AgentBridge hook only inside the worktree (see docs/agent-compatibility.md).
+
 # Example of an extra agent served by your own adapter class:
 # [agents.my-agent]
 # adapter = "my_adapters.foo:FooAdapter"

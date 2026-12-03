@@ -1,7 +1,7 @@
 # Agent 兼容性矩阵
 
 验证日期：2026-12-02　机器：Windows 10 Pro 21H2（10.0.19044）x64，PowerShell 7.5.3，Python 3.12.3，Node 24.15，Git 2.54.0
-Agent 版本：Codex CLI 0.171.0-alpha.13.2（桌面版内置）、kiro-cli 3.8.1、agy 1.5.22；Kiro IDE 1.6.8
+Agent 版本：Codex CLI 0.171.0-alpha.13.2（桌面版内置）、kiro-cli 3.8.1、agy 1.5.22；Kiro IDE 1.6.8；CodeBuddy Code 2.188.1（npm，2026-12-03 验证，见 §9）
 
 图例：✅ 本机用真实 Agent 验证　❌ 不支持 / 被拒绝（原因见备注）　⚠️ 可用但有限制　📄 仅依据文档实现，未验证
 
@@ -117,3 +117,47 @@ Agent 版本：Codex CLI 0.171.0-alpha.13.2（桌面版内置）、kiro-cli 3.8.
 ## 8. 不使用的方式
 
 不使用 GUI 自动化、Computer Use、截图或模拟键鼠，不解析 TUI 画面。不使用 Antigravity 内部的 `language_server.exe agentapi`。不读取或复制任何凭证文件，也不设置 API Key 环境变量。
+
+## 9. CodeBuddy（Worker）
+
+验证日期：2026-12-03，`@tencent-ai/codebuddy-code` 2.188.1（npm 安装的 `codebuddy.cmd`），同一台 Windows 10 21H2。
+
+| 项 | 结论 |
+| --- | --- |
+| 安装与登录 | `npm install -g @tencent-ai/codebuddy-code`，运行一次 `codebuddy` 并 `/login`。健康检查没有免额度的登录检测（显示「未知」）。未登录时运行会立即以 `result:error_during_execution` 结束（不消耗额度），Bridge 判为 `auth_required` |
+| WorkBuddy 自带的 CLI | `<WorkBuddy>\resources\app.asar.unpacked\cli` 是同一个程序（2.176），但单独运行时未登录：WorkBuddy 在启动它时才传入凭证。AgentBridge 不读取或复制凭证，所以不使用它 |
+| 非交互执行 | `codebuddy -p --output-format stream-json --verbose`，提示词从 stdin 传入。事件：`system/init`、`assistant`（`text` / `thinking` / `tool_use`）、`user`（`tool_result`）、`file-history-snapshot`、`result` |
+| 结论来源 | 出错时进程退出码也是 0（真实观察），所以按 `result.subtype` / `is_error` / `errors` 判断 |
+| 会话恢复 | ✅ `--resume <session_id>`：真实 `resume_task` 记得上一回合，在同一 worktree 中继续 |
+| 运行中取消 | ✅ `cancel_task` 后没有残留的 codebuddy / node 进程 |
+| 防递归 | `--strict-mcp-config`（init 事件中 `mcp_servers` 为空），Worker 不加载任何 MCP Server |
+| 额外 API 费用 | 无（CodeBuddy 账户额度，未设置 API Key） |
+
+**权限档位（全部真实验证）**
+
+| 档位 | 实现 | 验证结果 |
+| --- | --- | --- |
+| `read_only` | `--permission-mode default --tools Read,Glob,Grep`，`--disallowedTools` 拒绝写、命令、网络、子 Agent、协作、MCP 资源等工具，`--setting-sources user`，`--strict-mcp-config` | 模型只拿到 Read/Glob/Grep；要求写文件、运行 `whoami` 都无法执行，worktree 无修改 |
+| `workspace_write` | 同上，`--tools` 加 Edit/Write/MultiEdit/NotebookEdit；`--settings` 传入 AgentBridge 生成的 PreToolUse 钩子（`adapters/codebuddy_guard.py`），只批准 worktree 内的编辑 | worktree 内新建、多级目录、Edit 均成功；写同级目录、用户目录、`%TEMP%`、`../`、`.git/hooks/` 全部被钩子拒绝。钩子无法运行时，编辑全部被拒绝（fail closed） |
+| `restricted_exec` | 不支持，派发返回 `capability_not_supported` | CodeBuddy 在 Windows 上没有本地命令沙箱（`--sandbox` 指 Docker / E2B） |
+
+**为什么 workspace_write 用钩子**：本机实测，`--permission-mode acceptEdits` 会批准**任意路径**的写入（同级目录、用户目录、`%TEMP%` 都写成功）；按路径的允许规则（`Write(./**)`、`Edit(./**)`、`Write(/**)`、`Write(//D:/…/**)`）在 Windows 上都不匹配，而 `Write(**)` 又放行所有路径。所以改用 `default` 模式：编辑默认需要审批，headless 下被拒绝，只有守卫钩子批准的 worktree 内编辑才能执行。钩子由 `AGENTBRIDGE_WRITE_ROOT`（Bridge 设置，不来自模型输入）决定允许的目录，并拒绝 `.git`、`.codebuddy`、UNC、设备路径和备用数据流。
+
+**限制**
+
+- `--setting-sources user`：仓库中的 `.codebuddy/settings*.json`（hooks、允许规则）不会加载，你自己用户级的 hooks 仍会运行。
+- 钩子命令依赖 CodeBuddy 用来运行 hooks 的 shell（本机是 Git Bash）。如果它无法运行，workspace_write 的所有编辑都会被拒绝，任务表现为写任务无修改。
+- 会话记录由 CLI 保存在它自己的配置目录中（本机为 `~/.workbuddy/projects/`），可能出现在 WorkBuddy 的历史中。
+- 只接入为 Worker。作为 Supervisor 时，WorkBuddy 可以在自己的 MCP 设置中手动添加 AgentBridge（`--supervisor workbuddy`），未验证；Manager 的「注册 MCP」不支持它。
+
+**联调记录**（演示仓库 `D:\AgentBridge-E2E\cb-e2e`，Python；通过真实 MCP STDIO 启动 `agent_bridge.server --supervisor kiro`，使用用户配置）
+
+| # | 场景 | 结果 |
+| --- | --- | --- |
+| C1 | `list_agents` / `health_check` | codebuddy 可派发，档位为 read_only、workspace_write；CLI 可用，2.188.1 |
+| C2 | `restricted_exec` 派发 | `[capability_not_supported]` |
+| C3 | `workspace_write`：新增 `subtract()` 与单测 | ✅ 修改 2 个文件，越界 0，Diff 正确 |
+| C4 | `resume_task`：再加 `multiply()`，并说出上一回合加了什么 | ✅ 同一会话（回答 subtract）、同一 worktree；Supervisor 在 worktree 中运行 `python -m unittest`：3/3 通过 |
+| C5 | `read_only` 长任务运行中 `cancel_task` | ✅ `cancelled`，无残留进程 |
+
+验证后 worktree 已用 `cleanup_workspace(force, delete_branch)` 删除。回放样本：`tests/fixtures/codebuddy_real_*.jsonl`。

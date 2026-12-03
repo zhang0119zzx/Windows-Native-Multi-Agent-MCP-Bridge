@@ -19,11 +19,11 @@ AgentBridge 是一个本地 MCP Server。支持 MCP Client 的 Coding Agent（Co
 
 v0.2.0 代码上的真实回归：Codex 5 项、Kiro + Antigravity 11 项全部通过；Antigravity 无沙箱执行开关的关闭 → 开启 → 关闭流程已用真实 agy 验证。见 [test-report](docs/test-report.md)。
 
-| | Codex | Kiro | Antigravity |
-| --- | --- | --- | --- |
-| 作为 Worker：执行、写代码、resume、取消、并行 | ✅ | ✅ | ✅ |
-| 作为 Worker：`restricted_exec`（自行运行构建/测试） | ✅ 有沙箱（看不到按用户安装的 Python） | ✅ 有操作系统沙箱（只约束 shell 命令） | ⚠️ 默认拒绝：Windows 10 上没有沙箱。可在 Manager 中显式开启无沙箱执行（白名单命令，无操作系统隔离） |
-| 作为 Supervisor | ✅ Codex | ✅ Kiro IDE、Kiro CLI | ✅ Antigravity CLI（项目级与用户级注册）；IDE 图形界面需手动验证 |
+| | Codex | Kiro | Antigravity | CodeBuddy |
+| --- | --- | --- | --- | --- |
+| 作为 Worker：执行、写代码、resume、取消、并行 | ✅ | ✅ | ✅ | ✅（只有 read_only / workspace_write） |
+| 作为 Worker：`restricted_exec`（自行运行构建/测试） | ✅ 有沙箱（看不到按用户安装的 Python） | ✅ 有操作系统沙箱（只约束 shell 命令） | ⚠️ 默认拒绝：Windows 10 上没有沙箱。可在 Manager 中显式开启无沙箱执行（白名单命令，无操作系统隔离） | ❌ 拒绝：Windows 上没有本地命令沙箱 |
+| 作为 Supervisor | ✅ Codex | ✅ Kiro IDE、Kiro CLI | ✅ Antigravity CLI（项目级与用户级注册）；IDE 图形界面需手动验证 | 未接入（WorkBuddy 可手动配置 MCP，未验证） |
 
 所有组合都用真实 Agent 测试过，包括在一个独立项目中由每个 Supervisor 并行调度另外两个 Agent。详见 [docs/agent-compatibility.md](docs/agent-compatibility.md) 和 [docs/test-report.md](docs/test-report.md)。
 
@@ -34,6 +34,7 @@ v0.2.0 代码上的真实回归：Codex 5 项、Kiro + Antigravity 11 项全部�
   - **Codex**：Codex 桌面版自带的 `codex.exe`。AgentBridge 默认优先使用它，而不是 PATH 上的 npm 版 `codex`
   - **Kiro**：`kiro-cli`（`irm 'https://cli.kiro.dev/install.ps1' | iex`，然后 `kiro-cli login`，与 Kiro IDE 的登录分开）
   - **Antigravity**：`agy`（`irm https://antigravity.google/cli/install.ps1 | iex`；已登录 Antigravity App 时直接复用该账户）
+  - **CodeBuddy**（可选）：`npm install -g @tencent-ai/codebuddy-code`，然后运行一次 `codebuddy` 并 `/login`。WorkBuddy 自带的 CLI 不能单独登录，不使用
 
 ## 三步上手
 

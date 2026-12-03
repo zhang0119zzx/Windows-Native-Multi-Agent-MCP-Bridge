@@ -15,6 +15,7 @@ from ..config import AgentConfig, BridgeConfig
 from ..errors import BridgeError
 from .antigravity import AntigravityAdapter
 from .base import BaseAgentAdapter
+from .codebuddy import CodeBuddyAdapter
 from .codex import CodexAdapter
 from .kiro import KiroAdapter
 
@@ -24,6 +25,7 @@ ADAPTERS: dict[str, type[BaseAgentAdapter]] = {
     CodexAdapter.adapter_name: CodexAdapter,
     KiroAdapter.adapter_name: KiroAdapter,
     AntigravityAdapter.adapter_name: AntigravityAdapter,
+    CodeBuddyAdapter.adapter_name: CodeBuddyAdapter,
 }
 
 
