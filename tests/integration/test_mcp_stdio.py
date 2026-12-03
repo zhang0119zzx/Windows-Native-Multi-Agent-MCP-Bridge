@@ -25,6 +25,7 @@ EXPECTED_TOOLS = {
     "list_agents", "health_check", "dispatch_task", "dispatch_batch", "list_tasks", "get_task_status",
     "get_task_result", "get_task_logs", "wait_tasks", "cancel_task", "get_task_diff", "resume_task",
     "send_message", "retry_task", "cleanup_workspace",
+    "report_task_acceptance", "report_workflow_result", "list_workflow_results",
 }
 
 
@@ -108,6 +109,19 @@ async def test_full_tool_surface_over_stdio(tmp_path: Path, git_repo: Path) -> N
 
         result = await call(client, "get_task_result", {"task_id": task["task_id"]})
         assert result["changed_files"] == ["src/feature.py"] and result["verification"]["allowed_paths_violations"] == []
+        verdict = await call(client, "report_task_acceptance", {
+            "task_id": task["task_id"], "status": "accepted", "evidence": "Verified expected file and content",
+        })
+        assert verdict["source"] == "supervisor_reported"
+        reviewed = await call(client, "get_task_result", {"task_id": task["task_id"]})
+        assert reviewed["status"] == "succeeded" and reviewed["outcome"]["acceptance"]["status"] == "accepted"
+        report = {"workflow_id": "stdio-sample", "repository": str(git_repo), "task_type": "feature",
+                  "mode": "mixed", "result": "accepted", "task_ids": ids}
+        saved = await call(client, "report_workflow_result", {"report": report})
+        assert saved == await call(client, "report_workflow_result", {"report": report})
+        page = await call(client, "list_workflow_results", {"repository": str(git_repo)})
+        assert page["total"] == 1 and page["workflows"][0]["elapsed_seconds"] is None
+        assert len(page["workflows"][0]["attempts"]) == 2
         diff = await call(client, "get_task_diff", {"task_id": task["task_id"], "mode": "full"})
         assert "+print(1)" in diff["diff"]
         logs = await call(client, "get_task_logs", {"task_id": task["task_id"], "limit": 10})

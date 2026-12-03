@@ -29,7 +29,7 @@ from . import __version__
 from .adapters.registry import AgentRegistry
 from .config import AGENT_ID_RE, PROJECT_ID_RE, BridgeConfig, load_config
 from .errors import BridgeError
-from .models import TaskSpec
+from .models import TaskSpec, WorkflowReport
 from .scheduler.manager import TaskManager
 from .security.permissions import ENV_PROJECT, ENV_SUPERVISOR
 from .storage.sqlite import Storage
@@ -270,6 +270,27 @@ def build_server(app: App) -> MCPServer:
         Refuses if any task still uses it, or if it has uncommitted changes and force is false.
         Preserve useful results and confirm integration or explicit discard before cleanup."""
         return await _call(lambda: m.cleanup(task_id, force, delete_branch))
+
+    @mcp.tool()
+    async def report_task_acceptance(task_id: str, status: Literal["accepted", "rejected"], evidence: str) -> dict[str, Any]:
+        """Optionally persist a supervisor's independent review of one terminal worker attempt.
+        Provide concise evidence (tests/diff), not worker claims. Does not change execution status.
+        One verdict per attempt; identical calls are safe to repeat."""
+        return await _call(lambda: m.report_task_acceptance(task_id, status, evidence))
+
+    @mcp.tool()
+    async def report_workflow_result(report: WorkflowReport) -> dict[str, Any]:
+        """Optionally record one representative end-to-end workflow (solo, delegated or mixed).
+        Include all terminal attempts, including failures/resumes/retries. Use a unique stable workflow_id.
+        Report observed elapsed time and native supervisor usage if known; use null for unknown values.
+        No extra model calls or automatic measurement; report only once, not for every small task."""
+        return await _call(lambda: m.report_workflow_result(report))
+
+    @mcp.tool()
+    async def list_workflow_results(repository: str, limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        """Read paginated productivity records for this supervisor and repository.
+        Compare similar accepted work; do not treat observational samples as proof of speedup."""
+        return await _call(lambda: m.list_workflow_results(repository, limit, offset))
 
     return mcp
 

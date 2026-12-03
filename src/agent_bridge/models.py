@@ -180,3 +180,33 @@ class TaskRecord(BaseModel):
         from .scheduler.lifecycle import TERMINAL_STATES
 
         return self.status in TERMINAL_STATES
+
+
+
+class UsageMetric(BaseModel):
+    """One supervisor-reported native metering value; never converted or summed across providers."""
+
+    unit: Literal["input_tokens", "output_tokens", "cached_input_tokens", "reasoning_tokens",
+                  "total_tokens", "credits", "usd", "quota_percentage_points"]
+    value: float = Field(ge=0, allow_inf_nan=False)
+    meter: str | None = Field(None, max_length=100, description="Native credit pool or quota window, if relevant")
+
+
+class WorkflowReport(BaseModel):
+    """A representative end-to-end task, including failures and direct execution."""
+
+    workflow_id: str = Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")
+    repository: str
+    task_type: str = Field(min_length=1, max_length=100)
+    complexity: Literal["small", "medium", "large", "unknown"] = "unknown"
+    mode: Literal["solo", "delegated", "mixed"]
+    result: Literal["accepted", "rejected", "abandoned"]
+    elapsed_seconds: float | None = Field(None, ge=0, allow_inf_nan=False)
+    first_pass_accepted: bool | None = None
+    rework_count: int | None = Field(None, ge=0)
+    human_interventions: int | None = Field(None, ge=0)
+    supervisor_model: str | None = Field(None, max_length=200)
+    supervisor_reasoning_effort: str | None = Field(None, max_length=32)
+    supervisor_usage: list[UsageMetric] | None = Field(None, max_length=30)
+    task_ids: list[str] = Field(default_factory=list, max_length=100)
+    evidence: str | None = Field(None, max_length=1000, description="Brief acceptance evidence, not logs or source code")

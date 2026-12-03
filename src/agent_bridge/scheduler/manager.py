@@ -21,7 +21,7 @@ from ..adapters.registry import AgentRegistry
 from ..config import PERMISSION_PROFILES, BridgeConfig, ProjectConfig
 from ..errors import BridgeError
 from ..events.recorder import TaskEventRecorder, read_raw_log
-from ..models import AgentEvent, FailureKind, RunOutcome, TaskRecord, TaskSpec, TaskStatus, iso, utcnow
+from ..models import AgentEvent, FailureKind, RunOutcome, TaskRecord, TaskSpec, TaskStatus, WorkflowReport, iso, utcnow
 from ..processes.windows import (
     is_same_process_alive,
     job_name_for,
@@ -40,6 +40,7 @@ from ..security.permissions import (
     path_violations,
     paths_overlap,
     redact,
+    redact_obj,
     truncate,
     validate_allowed_paths,
     validate_profile,
@@ -660,6 +661,81 @@ class TaskManager:
             return None
         return round(((end or utcnow()) - start).total_seconds(), 1)
 
+    def _guard_telemetry(self, repository: str) -> str:
+        """Scope new telemetry APIs to a supervisor and its permitted repository."""
+        if self._refresh_worker_context().is_worker or not self.supervisor:
+            raise BridgeError("supervisor_required", "telemetry requires a configured supervisor, not a worker")
+        root = Path(repository).resolve()
+        self._check_repository_root(root)
+        restricted, _, project = self._project_scope(str(root))
+        if restricted and (project is None
+                           or os.path.normcase(str(Path(project.path).resolve())) != os.path.normcase(str(root))
+                           or ((project.supervisor or self.project_from_repository) and project.supervisor != self.supervisor)):
+            raise BridgeError("repository_not_allowed", "repository is outside this supervisor's project scope")
+        return self.supervisor
+
+    def report_task_acceptance(self, task_id: str, status: Literal["accepted", "rejected"], evidence: str) -> dict[str, Any]:
+        r = self._get(task_id)
+        supervisor = self._guard_telemetry(r.repository)
+        if not r.is_terminal:
+            raise BridgeError("task_active", "only terminal worker attempts can be reviewed")
+        if status not in ("accepted", "rejected") or not evidence.strip() or len(evidence) > 1000:
+            raise BridgeError("invalid_argument", "provide an acceptance verdict and 1-1000 characters of evidence")
+        return {**self.storage.record_acceptance(task_id, supervisor, status, redact(evidence.strip()) or ""),
+                "source": "supervisor_reported"}
+
+    async def report_workflow_result(self, report: WorkflowReport) -> dict[str, Any]:
+        info = await self.worktrees.inspect_repository(report.repository)
+        repository = str(info.toplevel)
+        supervisor = self._guard_telemetry(repository)
+        ids = report.task_ids
+        if len(set(ids)) != len(ids) or (report.mode == "solo") != (not ids):
+            raise BridgeError("invalid_argument", "solo requires no worker attempts; delegated/mixed require unique task_ids")
+        if report.first_pass_accepted is True and (report.result != "accepted" or (report.rework_count or 0) > 0):
+            raise BridgeError("invalid_argument", "first-pass acceptance conflicts with result or rework_count")
+        # Keep a snapshot of each attempt's native usage/timing, independent of worktree cleanup.
+        attempts = []
+        for task_id in ids:
+            r = self._get(task_id)
+            if os.path.normcase(str(Path(r.repository).resolve())) != os.path.normcase(repository):
+                raise BridgeError("repository_not_allowed", "worker attempt belongs to a different repository")
+            if not r.is_terminal:
+                raise BridgeError("task_active", "report after all worker attempts are terminal")
+            if r.parent_task_id and r.parent_task_id not in ids:
+                raise BridgeError("invalid_argument", "include parent attempts of every resume/retry")
+            created, started, finished = map(_parse_iso, (r.created_at, r.started_at, r.finished_at))
+            attempts.append({
+                "task_id": task_id, "agent": r.agent, "model": r.model, "reasoning_effort": r.reasoning_effort,
+                "kind": r.kind, "parent_task_id": r.parent_task_id, "status": r.status.value,
+                "failure_kind": r.failure_kind, "base_commit": r.base_commit,
+                "queue_seconds": (started - created).total_seconds() if started and created else None,
+                "run_seconds": (finished - started).total_seconds() if finished and started else None,
+                "usage": redact_obj(r.usage),
+            })
+        payload = report.model_dump(mode="json")
+        payload["repository"] = repository
+        payload["supervisor"] = supervisor
+        payload["attempts"] = attempts
+        payload["source"] = {"workflow": "supervisor_reported", "attempts": "bridge_task_records"}
+        # Do not persist conversation text or secrets in descriptive fields.
+        payload = redact_obj(payload)
+        return self.storage.record_workflow(repository, supervisor, payload)
+
+    async def list_workflow_results(self, repository: str, limit: int, offset: int) -> dict[str, Any]:
+        info = await self.worktrees.inspect_repository(repository)
+        root = str(info.toplevel)
+        supervisor = self._guard_telemetry(root)
+        items, total = self.storage.list_workflows(root, supervisor, min(max(limit, 1), 100), max(offset, 0))
+        # Acceptance reports can arrive after workflow capture; expose them live without altering snapshots.
+        for item in items:
+            for attempt in item["attempts"]:
+                verdict = self.storage.get_acceptance(attempt["task_id"])
+                attempt["acceptance"] = (
+                    {"status": verdict["status"], "source": "supervisor_reported"} if verdict else None
+                )
+        return {"total": total, "offset": max(offset, 0), "workflows": items,
+                "note": "Reported samples, not a causal benchmark. Missing usage/times are unknown; native units are not summed."}
+
     def list_tasks(self, agent: str | None, status: str | None, limit: int, offset: int) -> dict[str, Any]:
         statuses = [TaskStatus(status).value] if status else None
         tasks, total = self.storage.list_tasks(agent=agent, statuses=statuses, limit=min(max(limit, 1), 200), offset=max(offset, 0))
@@ -715,6 +791,7 @@ class TaskManager:
         #   process  - did the worker process exit normally?
         #   agent    - what did the agent CLI declare, and how did the adapter read it?
         #   acceptance - does the work meet the task's acceptance criteria? Only the supervisor decides.
+        acceptance = self.storage.get_acceptance(task_id)
         outcome_levels = {
             "process": {
                 "exit_code": r.exit_code,
@@ -735,6 +812,8 @@ class TaskManager:
                 "status": "pending_supervisor_review" if r.status == S.SUCCEEDED else "not_applicable",
                 "criteria": r.acceptance_criteria,
                 "note": "AgentBridge never evaluates acceptance criteria and never runs your tests.",
+                **({"status": acceptance["status"], "source": "supervisor_reported",
+                    "reported_at": acceptance["reported_at"]} if acceptance else {}),
             },
         }
         return {
