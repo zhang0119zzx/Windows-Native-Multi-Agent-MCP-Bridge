@@ -9,7 +9,6 @@ import asyncio
 import logging
 import os
 import platform
-import re
 import secrets
 import sys
 from datetime import datetime
@@ -17,7 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .. import __version__
-from ..adapters.base import BaseAgentAdapter, RunRequest
+from ..adapters.base import BaseAgentAdapter, RunProgress, RunRequest
 from ..adapters.registry import AgentRegistry
 from ..config import PERMISSION_PROFILES, BridgeConfig, ProjectConfig
 from ..errors import BridgeError
@@ -53,7 +52,6 @@ from .lifecycle import ACTIVE_STATES, TERMINAL_STATES
 log = logging.getLogger(__name__)
 S = TaskStatus
 
-_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,199}$")
 _FINAL_EVENT = {
     S.SUCCEEDED: "task.completed",
     S.FAILED: "task.failed",
@@ -279,11 +277,22 @@ class TaskManager:
                 continue
         raise BridgeError("repository_not_allowed", f"{resolved} is outside [workspace].allowed_repository_roots")
 
-    def _validate_agent_args(self, adapter: BaseAgentAdapter, profile: str, model: str | None) -> None:
+    def _validate_agent_args(self, adapter: BaseAgentAdapter, profile: str, model: str | None,
+                             reasoning_effort: str | None = None, context_window: int | None = None) -> None:
         args = adapter.permission_args(profile) + list(adapter.config.extra_args)
         ensure_no_dangerous_args(args, self.config.security.allow_dangerous_flags, f"agent {adapter.agent_id!r} arguments")
-        if model and not _MODEL_RE.match(model):
-            raise BridgeError("invalid_model", f"model name has unexpected characters: {model!r}")
+        # Refuse a knob this CLI cannot honour instead of silently dropping it: the supervisor
+        # must not believe a worker ran with an effort/window it never received.
+        adapter.check_tuning(model, reasoning_effort, context_window)
+
+    @staticmethod
+    def _resolved_tuning(adapter: BaseAgentAdapter, model: str | None, reasoning_effort: str | None,
+                         context_window: int | None) -> tuple[str | None, str | None, int | None]:
+        """The values this run will really use: the task's override, else the agent's configuration."""
+        cfg = adapter.config
+        return (model or cfg.model,
+                reasoning_effort or cfg.reasoning_effort,
+                context_window if context_window is not None else cfg.context_window)
 
     # ------------------------------------------------------------------ dispatch
     async def dispatch(self, spec: TaskSpec) -> dict[str, Any]:
@@ -308,7 +317,8 @@ class TaskManager:
         self._guard_dispatch(spec.agent, project_repo)
         adapter = self.registry.adapter_for_dispatch(spec.agent)
         profile = validate_profile(spec.permission_profile or self.default_profile(project_repo))
-        self._validate_agent_args(adapter, profile, spec.model)
+        self._validate_agent_args(adapter, profile, *self._resolved_tuning(
+            adapter, spec.model, spec.reasoning_effort, spec.context_window))
         timeout = self._timeout(spec.timeout_seconds)
         allowed = validate_allowed_paths(spec.allowed_paths)
         self._check_queue()
@@ -349,6 +359,8 @@ class TaskManager:
             acceptance_criteria=spec.acceptance_criteria,
             timeout_seconds=timeout,
             model=spec.model,
+            reasoning_effort=spec.reasoning_effort,
+            context_window=spec.context_window,
             owner_instance=self.instance_id,
             parent_task_id=parent_task_id,
             kind=kind,
@@ -366,6 +378,8 @@ class TaskManager:
             "workspace_mode": record.workspace_mode, "parent_task_id": record.parent_task_id,
             # what was enforced when the task was accepted; get_task_result shows this, not the current config
             "enforcement": adapter.describe_enforcement(record.permission_profile),
+            "tuning": {"model": record.model, "reasoning_effort": record.reasoning_effort,
+                       "context_window": record.context_window},
         })
         self._tasks[record.task_id] = asyncio.create_task(self._run(record.task_id, adapter), name=record.task_id)
         return {
@@ -407,6 +421,9 @@ class TaskManager:
     # ------------------------------------------------------------------ execution
     async def _run(self, task_id: str, adapter: BaseAgentAdapter) -> None:
         recorder: TaskEventRecorder | None = None
+        # Lives outside adapter.run(): the adapter fills it while parsing, so a timeout below can
+        # still report what the worker had produced instead of discarding the whole answer.
+        progress = RunProgress()
         record = self.storage.get_task(task_id)
         assert record is not None
         try:
@@ -425,14 +442,28 @@ class TaskManager:
                             cwd=Path(record.workspace or record.repository),
                             permission_profile=record.permission_profile,
                             model=record.model,
+                            reasoning_effort=record.reasoning_effort,
+                            context_window=record.context_window,
                             resume_session_id=record.session_id if record.kind == "resume" else None,
                             env={ENV_PARENT_TASK: task_id, ENV_DEPTH: str(self.worker_context.depth + 1)},
+                            progress=progress,
                         )
                         outcome = await adapter.run(request, recorder)
                     await self._finish_from_outcome(record, outcome)
         except TimeoutError:
-            await self._finish(task_id, S.TIMED_OUT, failure_kind=FailureKind.TIMEOUT.value,
-                               error=f"task exceeded timeout_seconds={record.timeout_seconds}; process tree terminated")
+            partial = (progress.summary or "").strip()
+            note = (
+                f"; {len(partial)} chars produced before the timeout were kept as the summary "
+                "(marked [partial]); resume_task continues from the same session instead of re-running the task"
+                if partial else ""
+            )
+            await self._finish(
+                task_id, S.TIMED_OUT, failure_kind=FailureKind.TIMEOUT.value,
+                error=f"task exceeded timeout_seconds={record.timeout_seconds}; process tree terminated{note}",
+                summary=f"[partial] {partial}" if partial else None,
+                session_id=progress.session_id,
+                extra_warnings=["[partial] the summary above is the worker's unfinished output, not a completed answer"],
+            )
         except asyncio.CancelledError:
             current = asyncio.current_task()
             if current is not None:
@@ -723,6 +754,12 @@ class TaskManager:
             "duration_seconds": self._duration(r),
             "workspace": r.workspace,
             "permission_profile": r.permission_profile,
+            "tuning": {
+                "model": r.model,
+                "reasoning_effort": r.reasoning_effort,
+                "context_window": r.context_window,
+                "note": "recorded at dispatch; a value of null means the agent's own configuration (see list_agents) was used",
+            },
             "kind": r.kind,
             "parent_task_id": r.parent_task_id,
             "usage": r.usage,
@@ -838,7 +875,8 @@ class TaskManager:
         record, adapter = self.sessions.resume_target(task_id)
         self._guard_dispatch(record.agent, record.repository)  # record.repository is git's top level
         self._check_repository_root(Path(record.repository))
-        self._validate_agent_args(adapter, record.permission_profile, record.model)
+        self._validate_agent_args(adapter, record.permission_profile, *self._resolved_tuning(
+            adapter, record.model, record.reasoning_effort, record.context_window))
         busy = [t.task_id for t in self.storage.workspace_users(record.workspace or "") if t.status in ACTIVE_STATES]
         if busy:
             raise BridgeError("workspace_busy", f"workspace is in use by active task(s) {busy}")
@@ -888,6 +926,7 @@ class TaskManager:
             agent=r.agent, title=r.title, prompt=r.prompt, repository=r.repository, base_ref=r.base_ref,
             workspace_mode=r.workspace_mode, allowed_paths=r.allowed_paths, acceptance_criteria=r.acceptance_criteria,
             timeout_seconds=r.timeout_seconds, permission_profile=r.permission_profile, model=r.model,
+            reasoning_effort=r.reasoning_effort, context_window=r.context_window,
         )
         # _new_task re-runs every dispatch check against THIS instance's current configuration
         # (recursion/self-dispatch/project workers, enabled agent, permission args, repository roots).
@@ -975,6 +1014,9 @@ class TaskManager:
             }
             if entry.adapter:
                 item["capabilities"] = entry.adapter.capabilities().model_dump()
+                # What the worker will actually run with, and which overrides are legal: without
+                # this the supervisor has to guess the model, reasoning effort and context window.
+                item["tuning"] = entry.adapter.effective_tuning()
                 profiles = []
                 for p in PERMISSION_PROFILES:
                     try:

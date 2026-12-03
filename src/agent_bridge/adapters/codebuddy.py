@@ -137,6 +137,19 @@ class CodeBuddyAdapter(BaseAgentAdapter):
         },
     }
     mcp_client = None  # supervisor registration format not added yet
+    #: codebuddy --effort (verified with 2.188.1) and --autocompact, which is the closest thing to a
+    #: context window: CodeBuddy has no switch for the model window itself, only the compaction
+    #: threshold (clamped by the CLI to 100k–1M).
+    effort_values = ("minimal", "low", "medium", "high", "xhigh", "max")
+    context_window_range = (100_000, 1_000_000)
+    context_window_note = ("CodeBuddy 只能设置自动压缩阈值（--autocompact，100k–1M），不是模型上下文窗口本身；"
+                           "窗口仍由所选模型决定")
+
+    def _context_window_args_template(self) -> list[str]:
+        return ["--autocompact", "<tokens>"]
+
+    def context_window_args(self, tokens: int) -> list[str]:
+        return ["--autocompact", str(tokens)]
 
     def sandbox_info(self) -> dict[str, Any]:
         return {"available": False, "detail": "CodeBuddy has no local command sandbox on Windows; restricted_exec is refused"}
@@ -157,6 +170,28 @@ class CodeBuddyAdapter(BaseAgentAdapter):
                 "uses the npm CLI (@tencent-ai/codebuddy-code) and its own login; WorkBuddy's bundled CLI is not logged in by itself",
             ],
         )
+
+    async def available_models(self, timeout: float = 40.0) -> list[dict[str, Any]]:
+        """CodeBuddy has no "list models" command; its ``--help`` states the supported ids."""
+        import re
+
+        exe = self.resolve()
+        if exe is None:
+            raise BridgeError("cli_not_found", f"executable {self.executable_name!r} not found")
+        code, out, err = await run_simple(exe, ["--help"], timeout=timeout)
+        text = f"{out}\n{err}"
+        match = re.search(r"Currently supported:\s*\(([^)]*)\)", text)
+        if not match:
+            raise BridgeError("agent_error", f"codebuddy --help did not list models (exit {code})")
+        models = []
+        for item in match.group(1).split(","):
+            model_id = item.strip()
+            if model_id and all(c.isalnum() or c in "._-" for c in model_id):
+                models.append({"id": model_id, "label": None, "context_window": None,
+                               "max_context_window": None, "note": None})
+        if not models:
+            raise BridgeError("agent_error", "codebuddy --help listed no usable model ids")
+        return models
 
     # ------------------------------------------------------------------ health
     def _state_dir(self) -> Path:
@@ -296,9 +331,7 @@ class CodeBuddyAdapter(BaseAgentAdapter):
         if "--settings" in perm and request.permission_profile not in self.config.permission_args:
             self.ensure_settings()
         args += perm
-        model = request.model or self.config.model
-        if model:
-            args += ["--model", model]
+        args += self.tuning_args_for(request)
         if request.resume_session_id:
             args += ["--resume", validate_session_id(request.resume_session_id)]
         args += list(self.config.extra_args)

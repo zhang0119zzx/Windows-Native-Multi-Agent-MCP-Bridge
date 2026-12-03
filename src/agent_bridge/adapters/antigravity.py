@@ -217,6 +217,10 @@ class AntigravityAdapter(BaseAgentAdapter):
         },
     }
     mcp_client = "antigravity"
+    #: agy --effort (verified with 1.5.22: "Reasoning effort for the current CLI session
+    #: (low|medium|high|xhigh|max)"). agy has no context-window switch.
+    effort_values = ("low", "medium", "high", "xhigh", "max")
+    context_window_note = "agy 没有设置上下文窗口的参数；窗口由所选模型与 Antigravity 自身配置决定"
 
     # ------------------------------------------------------------------ command-execution gate
     def _unsandboxed_allowed(self) -> bool:
@@ -367,6 +371,25 @@ class AntigravityAdapter(BaseAgentAdapter):
             return QuotaInfo(supported=True, source="agy usage", note="agy usage returned no data")
         return antigravity_quota(self._usage)
 
+    async def available_models(self, timeout: float = 40.0) -> list[dict[str, Any]]:
+        """``agy models``: tab-separated ``id<TAB>label`` after a "Fetching available models..." line."""
+        exe = self.resolve()
+        if exe is None:
+            raise BridgeError("cli_not_found", f"executable {self.executable_name!r} not found")
+        code, out, err = await run_simple(exe, ["models"], timeout=timeout)
+        if code != 0:
+            raise BridgeError("agent_error", f"agy models failed (exit {code}): {clip(err or out, 300)}")
+        models = []
+        for line in (out or "").splitlines():
+            parts = line.split("\t")
+            if len(parts) < 2 or not parts[0].strip() or " " in parts[0].strip():
+                continue
+            models.append({"id": parts[0].strip(), "label": parts[1].strip() or parts[0].strip(),
+                           "context_window": None, "max_context_window": None, "note": None})
+        if not models:
+            raise BridgeError("agent_error", f"agy models returned no model list: {clip(out, 300)}")
+        return models
+
     @staticmethod
     def os_sandbox_supported() -> bool:
         """agy 1.5.22: "sandboxing on Windows requires Windows 11 24H2 or later" (build 26100)."""
@@ -395,9 +418,7 @@ class AntigravityAdapter(BaseAgentAdapter):
         args = ["--input-format", "stream-json", "--output-format", "stream-json"]
         args += self.permission_args(request.permission_profile)
         self._check_settings_files(request.cwd)  # settings files inside the worktree
-        model = request.model or self.config.model
-        if model:
-            args += ["--model", model]
+        args += self.tuning_args_for(request)
         if request.resume_session_id:
             args += ["--conversation", validate_session_id(request.resume_session_id)]
         args += list(self.config.extra_args)

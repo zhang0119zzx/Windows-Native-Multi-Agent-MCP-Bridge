@@ -63,14 +63,23 @@ a:focus-visible, button:focus-visible, summary:focus-visible, [tabindex]:focus-v
 .cfg-label { white-space: nowrap; }
 code.cfg { display: inline-block; max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 
-.layout { flex: 1; display: flex; align-items: stretch; min-height: 0; }
-.sidebar { width: var(--sidebar-w); flex: none; padding: 16px 12px; border-right: 1px solid var(--line); background: var(--card); }
+.layout { flex: 1; display: flex; align-items: stretch; min-height: 0; background: linear-gradient(to right,
+    var(--card) 0, var(--card) calc(var(--sidebar-w) - 1px),
+    var(--line) calc(var(--sidebar-w) - 1px), var(--line) var(--sidebar-w),
+    var(--bg) var(--sidebar-w), var(--bg) 100%); }
+/* Sticky below the top bar: the nav stays put while the page scrolls. The column background and its
+   separator line come from the .layout gradient, so they stay continuous past the end of the nav. */
+.sidebar { width: var(--sidebar-w); flex: none; padding: 16px 12px; border-right: 1px solid var(--line); background: var(--card);
+  position: sticky; top: var(--topbar-h); align-self: flex-start; overflow-y: auto;
+  max-height: calc(100vh - var(--topbar-h)); max-height: calc(100dvh - var(--topbar-h)); }
 .sidebar a { display: flex; align-items: center; gap: 10px; padding: 9px 12px; margin-bottom: 2px; border-radius: 8px; color: #3a4456; font-size: 13.5px; }
 .sidebar a:hover { background: #f2f4f7; text-decoration: none; color: var(--text); }
 .sidebar a.active { background: #e8edf4; color: var(--text); font-weight: 600; }
 .sidebar a.active svg { color: var(--primary); }
 .sidebar svg { width: 17px; height: 17px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; }
 .content { flex: 1; min-width: 0; max-width: 2080px; padding: 24px 32px 40px; }
+/* Anchor targets (#add) must not slide under the sticky top bar. */
+.card[id], main [id] { scroll-margin-top: calc(var(--topbar-h) + 16px); }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
 .page-head > div:first-child { min-width: 0; }
 .page-head .sub { color: var(--muted); font-size: 13px; margin-top: 2px; line-height: 1.55; }
@@ -230,6 +239,7 @@ details.card > summary { margin: -4px 0 8px; font-weight: 600; color: var(--text
 .agent-card.off .facts, .agent-card.off .quota, .agent-card.off .agent-path { opacity: .72; }
 
 .facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 12px 14px; background: #f8f9fb; border-radius: 10px; }
+.facts-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .fact { min-width: 0; }
 .fact .k { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
 .fact .v { display: block; font-size: 13.5px; min-height: 20px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

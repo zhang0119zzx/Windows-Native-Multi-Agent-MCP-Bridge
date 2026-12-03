@@ -194,6 +194,10 @@ class KiroAdapter(BaseAgentAdapter):
         },
     }
     mcp_client = "kiro"
+    #: kiro-cli chat --effort (verified with 3.8.1: "Initial effort level (e.g. low, medium, high,
+    #: xhigh, max)"). There is no context-window switch; Kiro decides from its own model config.
+    effort_values = ("low", "medium", "high", "xhigh", "max")
+    context_window_note = "kiro-cli chat 没有设置上下文窗口的参数；窗口由所选模型与 Kiro 自身配置决定"
 
     def sandbox_info(self) -> dict[str, Any]:
         if not self.config.options.get("exec_os_sandbox", True):
@@ -241,6 +245,37 @@ class KiroAdapter(BaseAgentAdapter):
                 "sessionId": session_id, "command": {"command": "usage", "args": {}},
             }, timeout=timeout)
         return kiro_quota(result if isinstance(result, dict) else {})
+
+    async def available_models(self, timeout: float = 40.0) -> list[dict[str, Any]]:
+        """``kiro-cli chat --list-models --format json`` (no model call, ~6 s on this machine)."""
+        exe = self.resolve()
+        if exe is None:
+            raise BridgeError("cli_not_found", f"executable {self.executable_name!r} not found")
+        code, out, err = await run_simple(exe, ["chat", "--list-models", "--format", "json"], timeout=timeout)
+        data = None
+        for line in reversed((out or "").splitlines()):
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    data = json.loads(line)
+                except ValueError:
+                    data = None
+                break
+        if not isinstance(data, dict):
+            raise BridgeError("agent_error", f"kiro-cli --list-models failed (exit {code}): {clip(err or out, 300)}")
+        models = []
+        for item in data.get("models") or []:
+            if not isinstance(item, dict) or not item.get("model_id"):
+                continue
+            multiplier = item.get("rate_multiplier")
+            models.append({
+                "id": str(item["model_id"]),
+                "label": item.get("model_name") or item["model_id"],
+                "context_window": item.get("context_window_tokens"),
+                "max_context_window": None,
+                "note": f"{multiplier}× credit" if isinstance(multiplier, (int, float)) else (item.get("description") or None),
+            })
+        return models
 
     # ------------------------------------------------------------------ permissions
     def _exec_commands(self) -> list[str]:
@@ -308,9 +343,7 @@ class KiroAdapter(BaseAgentAdapter):
             self.check_no_shadow_profile(request.cwd)
             self.ensure_profile(request.permission_profile)
         args += perm
-        model = request.model or self.config.model
-        if model:
-            args += ["--model", model]
+        args += self.tuning_args_for(request)
         if request.resume_session_id:
             args += ["--resume-id", validate_session_id(request.resume_session_id)]
         args += list(self.config.extra_args)
@@ -412,6 +445,14 @@ class KiroAdapter(BaseAgentAdapter):
         if line.startswith("[denied]"):
             return [AgentEvent(event_type="agent.permission_required", payload={"detail": clip(line, 400), "outcome": "auto-denied (headless)"})]
         return []
+
+    def partial_text(self, state: ParseState) -> str | None:
+        """Kiro streams the answer as ``agent_message_chunk`` events, so ``final_text`` is only
+        filled at ``runFinished``. A run killed mid-stream still has the chunks: return them."""
+        if state.final_text:
+            return state.final_text
+        chunks = "".join(state.extra.get("chunks") or [])
+        return chunks or None
 
     def finalize(self, state: ParseState, exit_code: int | None) -> RunOutcome:
         chunks = "".join(state.extra.get("chunks", []))

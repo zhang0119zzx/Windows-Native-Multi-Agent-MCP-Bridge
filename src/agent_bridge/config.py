@@ -29,6 +29,9 @@ DEFAULT_PROFILE_CHOICES: tuple[str, ...] = ("read_only", "workspace_write", "res
 AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 PROJECT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 DEFAULT_MANAGER_PORT = 8765
+#: model names and reasoning-effort labels are passed to a CLI as one argv element; no shell syntax
+MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,199}$")
+EFFORT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,19}$")
 
 
 def default_base_dir() -> Path:
@@ -60,9 +63,22 @@ class AgentConfig(_Strict):
     transport: Literal["headless"] = "headless"
     max_concurrent_tasks: int = Field(1, ge=1, le=16)
     model: str | None = None
+    #: how hard the worker's model may think; accepted values depend on the adapter
+    #: (see BaseAgentAdapter.effort_values). None = let the CLI use its own default.
+    reasoning_effort: str | None = None
+    #: explicit context window in tokens; only adapters that can pass one accept it
+    #: (see BaseAgentAdapter.context_window_range). None = CLI default.
+    context_window: int | None = Field(None, ge=1000, le=10_000_000)
     extra_args: list[str] = Field(default_factory=list)
     permission_args: dict[str, list[str]] = Field(default_factory=dict)
     options: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("reasoning_effort")
+    @classmethod
+    def _effort(cls, value: str | None) -> str | None:
+        if value is not None and not EFFORT_NAME_RE.match(value):
+            raise ValueError(f"reasoning_effort {value!r} must be a lowercase label such as low / medium / high")
+        return value
 
     @field_validator("permission_args")
     @classmethod

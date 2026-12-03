@@ -105,6 +105,89 @@ class CodexAdapter(BaseAgentAdapter):
         },
     }
     mcp_client = "codex"
+    #: codex exec has no --effort/--context-window flags; both are config overrides (-c key=value).
+    #: Values verified with codex-cli 0.173: `codex debug models` lists supported_reasoning_levels
+    #: low/medium/high/xhigh/max/ultra for the gpt-6.x catalog (no minimal/none), and each model
+    #: reports its own context window (272000 or 500000 on this machine).
+    effort_values = ("low", "medium", "high", "xhigh", "max", "ultra")
+    #: Values that actually take effect: codex clamps the override to the model's
+    #: max_context_window (872000 for every model in the current catalog) before the 95% factor,
+    #: so anything above 872000 would be silently reduced. Raise this (or use extra_args) when a
+    #: newer catalog reports a larger ceiling.
+    context_window_range = (8_000, 872_000)
+    #: largest max_context_window in the gpt-6.x catalog (`codex debug models`, 2026-12-03). Only
+    #: used to flag a contradictory model_auto_compact_token_limit in the CLI's own config.
+    max_context_window_hint = 872_000
+    context_window_note = ("Codex 的 model_context_window；同时把 model_auto_compact_token_limit 设为窗口的 80%，"
+                           "否则自动压缩会晚于缩小后的窗口触发。超过模型上限（本机全部 872000）的部分会被钳制，"
+                           "运行时再按 95% 生效（最多 828400）；`codex debug models` 可查每个模型的默认窗口与上限")
+    model_switch = ("-m",)
+
+    def _effort_args_template(self) -> list[str]:
+        return ["-c", "model_reasoning_effort=<level>"]
+
+    def _context_window_args_template(self) -> list[str]:
+        return ["-c", "model_context_window=<tokens>"]
+
+    def effort_args(self, effort: str) -> list[str]:
+        return ["-c", f'model_reasoning_effort="{effort}"']
+
+    def context_window_args(self, tokens: int) -> list[str]:
+        return ["-c", f"model_context_window={tokens}",
+                "-c", f"model_auto_compact_token_limit={int(tokens * 0.8)}"]
+
+    def cli_defaults(self) -> dict[str, Any]:
+        """Read the values codex itself would use, so "unset" is not reported as "unknown"."""
+        import tomllib
+
+        home = os.environ.get("CODEX_HOME")
+        path = (Path(home).expanduser() if home else Path.home() / ".codex") / "config.toml"
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            return {"note": f"未设置；无法读取 Codex 自己的配置 {path}（{type(exc).__name__}），因此实际取值未知"}
+        out: dict[str, Any] = {"source": f"Codex 自身配置 {path}"}
+        for key in ("model", "reasoning_effort", "context_window"):
+            value = data.get(f"model_{key}" if key != "model" else "model")
+            if isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool)):
+                out[key] = value
+        if isinstance(out.get("context_window"), int):
+            # The file value is what codex *assumes*; the session is then capped by the model's
+            # max_context_window and the 95% effective factor (observed: 1000000 in the file ->
+            # 828400 reported in the rollout, i.e. 872000 * 0.95).
+            ceiling = min(out["context_window"], self.max_context_window_hint) * 0.95
+            note = ("这是 Codex 配置里写的假设窗口；超过模型硬上限的部分无效，运行时按 min(配置, 上限) × 95% 生效"
+                    f"（本机所有模型上限均为 872000，即最多 {int(872_000 * 0.95)}）。不写这一项则回落到模型默认窗口"
+                    "（gpt-6.2-sol 为 500000，×95% = 475000），`codex debug models` 可查每个模型的两个窗口")
+            compact = data.get("model_auto_compact_token_limit")
+            if isinstance(compact, int) and compact > ceiling:
+                note += (f"；model_auto_compact_token_limit={compact} 高于实际可用窗口约 {int(ceiling)}，"
+                         "自动压缩不会触发")
+            out["context_window_note"] = note
+        return out
+
+    async def available_models(self, timeout: float = 40.0) -> list[dict[str, Any]]:
+        """``codex debug models``: the CLI's own catalog (no model call, ~1 s)."""
+        exe = self.resolve()
+        if exe is None:
+            raise BridgeError("cli_not_found", f"executable {self.executable_name!r} not found")
+        code, out, err = await run_simple(exe, ["debug", "models"], timeout=timeout)
+        data = json.loads(out) if code == 0 and out.strip().startswith("{") else None
+        if not isinstance(data, dict):
+            raise BridgeError("agent_error", f"codex debug models failed (exit {code}): {clip(err or out, 300)}")
+        models = []
+        for item in data.get("models") or []:
+            if not isinstance(item, dict) or not item.get("slug"):
+                continue
+            levels = [lv.get("effort") for lv in item.get("supported_reasoning_levels") or [] if isinstance(lv, dict)]
+            models.append({
+                "id": str(item["slug"]),
+                "label": item.get("display_name") or item.get("slug"),
+                "context_window": item.get("context_window"),
+                "max_context_window": item.get("max_context_window"),
+                "note": f"思考强度：{', '.join(str(lv) for lv in levels if lv)}" if levels else None,
+            })
+        return models
 
     def sandbox_info(self) -> dict[str, object]:
         return {"available": True, "detail": "Codex built-in Windows sandbox (enforced by Codex): writes limited to the "
@@ -183,9 +266,7 @@ class CodexAdapter(BaseAgentAdapter):
         else:
             args = ["exec", "--json", "--color", "never", "-C", str(request.cwd)]
         args += perm
-        model = request.model or self.config.model
-        if model:
-            args += ["-m", model]
+        args += self.tuning_args_for(request)
         args += await self._recursion_guard_args(exe, request.cwd)
         args += list(self.config.extra_args)
         args.append("-")  # read the prompt from stdin

@@ -164,6 +164,33 @@ def test_adapter_without_integration_is_explained(env) -> None:
     assert "newagent" not in toml(env)["agents"]
 
 
+def test_model_picker_reads_the_cli_catalog_and_accepts_a_custom_name(env) -> None:
+    page = env.client.get("/agents/fake1").text
+    assert 'id="model-select"' not in page and 'name="model"' in page  # no catalog yet -> free text
+
+    r = post(env, "/agents/fake1/models")
+    assert "已读取 2 个模型" in flash_of(env, r)
+    page = env.client.get("/agents/fake1").text
+    assert 'id="model-select"' in page and "Fake Model A" in page and "窗口 100000" in page
+    assert 'id="model-custom-row"' in page
+
+    r = post(env, "/agents/fake1", {"adapter": "fake_adapter:FakeAdapter", "max_concurrent_tasks": "1", "enabled": "on",
+                                    "model": "fake-model-b"})
+    assert toml(env)["agents"]["fake1"]["model"] == "fake-model-b"
+
+    r = post(env, "/agents/fake1", {"adapter": "fake_adapter:FakeAdapter", "max_concurrent_tasks": "1", "enabled": "on",
+                                    "model": "__custom__", "model_custom": "gateway/model-x"})
+    assert toml(env)["agents"]["fake1"]["model"] == "gateway/model-x"
+    # a name outside the catalog keeps the picker on "自定义" so the value is not silently lost
+    assert 'value="__custom__" selected' in env.client.get("/agents/fake1").text
+
+
+def test_model_picker_reports_a_cli_without_a_catalog(env) -> None:
+    r = post(env, "/agents/kiro/models")
+    flash = flash_of(env, r)
+    assert "读取" in flash and ("失败" in flash or "无法" in flash or "not found" in flash.lower() or "不存在" in flash)
+
+
 def test_health_check_reports_real_probe_results(env) -> None:
     r = post(env, "/health")
     page = flash_of(env, r)

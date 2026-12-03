@@ -22,6 +22,10 @@
     <div>Worker Agent</div><div>{{ r.agent }}</div>
     <div>项目 / 仓库</div><div>{{ project[1] }} · <span class="mono small">{{ r.repository }}</span></div>
     <div>权限档位</div><div>{{ r.permission_profile }} · workspace_mode {{ r.workspace_mode }}</div>
+    <div>模型调优</div><div>模型 <span class="mono">{{ r.model or "Agent 配置" }}</span>
+      · 思考强度 <span class="mono">{{ r.reasoning_effort or "Agent 配置" }}</span>
+      · 上下文窗口 <span class="mono">{{ r.context_window or "Agent 配置" }}</span>
+      <span class="muted small">（派发时记录；为空表示沿用该 Agent 的配置）</span></div>
     <div>类型</div><div>{{ r.kind }}{% if r.parent_task_id %}（父任务 <a class="mono" href="/tasks/{{ r.parent_task_id }}">{{ r.parent_task_id }}</a>）{% endif %} · 第 {{ r.attempt }} 次</div>
     <div>时间</div><div>创建 {{ r.created_at|localtime }} · 开始 {{ r.started_at|localtime }} · 结束 {{ r.finished_at|localtime }} · 耗时 {{ duration }}</div>
     <div>Worktree</div><div class="mono small break">{{ r.workspace or "—" }}{% if r.workspace_mode == "worktree" and not r.workspace_created %} <span class="badge b-muted">已清理或未创建</span>{% endif %}</div>

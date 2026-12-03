@@ -277,8 +277,12 @@ class ManagerApp:
         row = next((r for r in svc.agent_rows(config, self.health.results) if r["id"] == agent_id), None)
         if row is None:
             raise HTTPException(404, f"Agent {agent_id} 不存在")
+        models, fetched_at, stale = svc.model_choices(config, agent_id)
+        known = {m.get("id") for m in models if isinstance(m, dict)}
         return self.render(request, "agent_detail.html", "agents", row=row, adapters=svc.adapter_choices(),
-                           refs=svc.agent_references(config, agent_id))
+                           refs=svc.agent_references(config, agent_id), models=models,
+                           models_fetched=fetched_at, models_stale=stale,
+                           model_is_custom=bool(row["model"]) and row["model"] not in known)
 
     async def projects(self, request: Request) -> Response:
         config = self.need_config(request, "projects")
@@ -422,6 +426,13 @@ class ManagerApp:
         self.store.edit(lambda doc: svc.update_agent(doc, agent_id, dict(form)))
         self.health.forget(agent_id)
         return f"/agents/{agent_id}", "success", f"已保存 {agent_id}。{RESTART_NOTE}"
+
+    async def agent_models(self, request: Request, form: FormData) -> tuple[str | None, str, str]:
+        agent_id = svc.check_agent_id(request.path_params["agent_id"])
+        record = await svc.refresh_models(self._config(), agent_id)
+        models = record["models"]
+        detail = f"已读取 {len(models)} 个模型（来自 {agent_id} 的 CLI 自身列表，缓存到数据目录）"
+        return f"/agents/{agent_id}", "success", detail
 
     async def agent_toggle(self, request: Request, form: FormData) -> tuple[str | None, str, str]:
         agent_id = svc.check_agent_id(request.path_params["agent_id"])
@@ -635,6 +646,7 @@ class ManagerApp:
             Route("/agents/{agent_id}", self.agent_detail),
             Route("/agents/{agent_id}", a(self.agent_update), methods=["POST"]),
             Route("/agents/{agent_id}/toggle", a(self.agent_toggle), methods=["POST"]),
+            Route("/agents/{agent_id}/models", a(self.agent_models), methods=["POST"]),
             Route("/agents/{agent_id}/delete", a(self.agent_delete), methods=["POST"]),
             Route("/projects", self.projects),
             Route("/projects", a(self.project_create), methods=["POST"]),

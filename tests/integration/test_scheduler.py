@@ -117,6 +117,20 @@ async def test_timeout_kills_process_tree(manager, git_repo: Path) -> None:
     assert not is_same_process_alive(child, created)
 
 
+async def test_timeout_keeps_partial_worker_output(manager, git_repo: Path) -> None:
+    """A timeout must not throw away what the worker already said: the answer is often written
+    last, so a killed run still has the useful text in its buffer (this was the kiro case)."""
+    out = await manager.dispatch(spec(git_repo, "FAKE:spam=5\nFAKE:sleep=60", timeout_seconds=3))
+    st = await wait_for(manager, out["task_id"], timeout=20)
+    assert st["status"] == "timed_out" and st["failure_kind"] == "timeout"
+    res = await manager.result(out["task_id"])
+    assert res["status"] == "timed_out"
+    assert res["summary"].startswith("[partial]")
+    assert "line 4" in res["summary"], res["summary"]
+    assert any("[partial]" in w for w in res["warnings"])
+    assert "resume_task" in res["error"]["message"]
+
+
 async def test_cancel_running_task_kills_tree_and_is_idempotent(manager, git_repo: Path) -> None:
     out = await manager.dispatch(spec(git_repo, "FAKE:spawn_child\nFAKE:sleep=60"))
     child = (await wait_event(manager, out["task_id"], "agent.tool_call"))["payload"]["pid"]

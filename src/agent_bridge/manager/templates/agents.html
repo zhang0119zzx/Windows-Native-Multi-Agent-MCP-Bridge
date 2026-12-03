@@ -39,6 +39,18 @@
         <span class="v">{% if r.mcp_client %}<span class="badge b-ok">是</span> <span class="small muted">{{ r.mcp_client }}</span>{% else %}<span class="badge b-muted">否</span>{% endif %}</span></div>
     </div>
 
+    {% set eff = r.tuning.reasoning_effort if r.tuning else None %}
+    {% set win = r.tuning.context_window if r.tuning else None %}
+    <div class="facts facts-3">
+      <div class="fact"><span class="k">模型</span>
+        <span class="v mono">{{ r.model or r.cli_defaults.get('model') or 'CLI 默认' }}</span></div>
+      <div class="fact"><span class="k">思考强度</span>
+        <span class="v">{% if eff and not eff.supported %}<span class="badge b-muted">不支持</span>{% else %}{{ r.reasoning_effort or r.cli_defaults.get('reasoning_effort') or 'CLI 默认' }}{% endif %}</span></div>
+      <div class="fact"><span class="k">上下文窗口</span>
+        <span class="v">{% if win and not win.supported %}<span class="badge b-muted">不支持</span>{% else %}{{ r.context_window or r.cli_defaults.get('context_window') or 'CLI 默认' }}{% endif %}</span></div>
+    </div>
+    {% if r.tuning_error %}<div class="alert alert-error small">当前配置会被派发拒绝：{{ r.tuning_error }}</div>{% endif %}
+
     <section class="quota">
       <div class="quota-head"><strong>剩余额度</strong></div>
       {{ quota_cell(h) }}

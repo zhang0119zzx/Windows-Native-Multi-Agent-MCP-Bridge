@@ -56,3 +56,28 @@ class FakeAdapter(BaseAgentAdapter):
         if exit_code == 0 and not state.completed and not state.errors:
             state.errors.append("fake agent exited without done event")
         return self.outcome_from_state(state, exit_code)
+
+    async def available_models(self, timeout: float = 40.0) -> list[dict]:
+        """MOCK model catalog: lets the Manager's picker be tested without a real CLI."""
+        return [
+            {"id": "fake-model-a", "label": "Fake Model A", "context_window": 100_000,
+             "max_context_window": None, "note": "MOCK"},
+            {"id": "fake-model-b", "label": "Fake Model B", "context_window": 200_000,
+             "max_context_window": None, "note": None},
+        ]
+
+
+class TunedFakeAdapter(FakeAdapter):
+    """MOCK adapter that declares the model-tuning knobs, so tests can prove the values reach the CLI."""
+
+    adapter_name = "fake-tuned"
+    effort_values = ("low", "high")
+    context_window_range = (10_000, 200_000)
+
+    def context_window_args(self, tokens: int) -> list[str]:
+        return ["--context-window", str(tokens)]
+
+    async def build_command(self, request: RunRequest, exe: ResolvedExecutable) -> CommandSpec:
+        spec = await super().build_command(request, exe)
+        # appended after the permission args: the fake CLI echoes the whole argv as one event
+        return CommandSpec(args=[*spec.args, *self.tuning_args_for(request)], stdin=spec.stdin, env=spec.env)

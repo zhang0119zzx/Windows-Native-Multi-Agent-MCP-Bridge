@@ -254,6 +254,20 @@ def test_kiro_real_success_sample() -> None:
     assert any(e.event_type == "agent.usage" for e in events)
 
 
+def test_kiro_partial_text_survives_a_truncated_stream() -> None:
+    """A run killed mid-stream (timeout/cancel) has no runFinished, so final_text stays empty.
+    The streamed chunks must still be reachable for the partial summary."""
+    a = _adapter(KiroAdapter)
+    lines = (FIX / "kiro_real_success.jsonl").read_text(encoding="utf-8").splitlines()
+    state, _events = _feed(a, [line for line in lines if '"runFinished"' not in line])
+    assert state.final_text is None
+    assert a.partial_text(state) == "AGENTBRIDGE_OK"
+    request = RunRequest(task_id="t", agent_id="x", prompt="p", cwd=Path("."), permission_profile="read_only")
+    a.sync_progress(request, state)
+    assert request.progress.summary == "AGENTBRIDGE_OK"
+    assert request.progress.session_id == "sess_095daab2-16ef-4be0-b372-ea3cca3496a1"
+
+
 def test_kiro_real_tool_calls_sample() -> None:
     """REAL output from kiro-cli 3.8.1: read_file then fs_write."""
     a = _adapter(KiroAdapter)

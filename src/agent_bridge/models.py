@@ -61,6 +61,10 @@ class TaskSpec(BaseModel):
     timeout_seconds: int | None = Field(None, ge=1)
     permission_profile: str | None = None
     model: str | None = Field(None, max_length=200)
+    #: per-task override of the agent's configured reasoning effort (adapter-specific values)
+    reasoning_effort: str | None = Field(None, max_length=32)
+    #: per-task override of the agent's configured context window, in tokens
+    context_window: int | None = Field(None, ge=1000, le=10_000_000)
 
 
 class AgentCapabilities(BaseModel):
@@ -148,6 +152,8 @@ class TaskRecord(BaseModel):
     acceptance_criteria: list[str] = Field(default_factory=list)
     timeout_seconds: int
     model: str | None = None
+    reasoning_effort: str | None = None
+    context_window: int | None = None
     session_id: str | None = None
     pid: int | None = None
     pid_created: float | None = None

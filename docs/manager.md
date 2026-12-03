@@ -90,13 +90,17 @@ Antigravity 文档说明项目级 `.agents/mcp_config.json` 对 agy、App、IDE 
 | 页面 | 内容 |
 | --- | --- |
 | 总览 | 版本、Windows 版本、Agent 数量与 CLI/登录状态（最近一次健康检查，无法检测为"未知"）、运行中任务、最近任务、运行中的 MCP Server 实例及是否已加载当前配置、警告 |
-| Agents | 新增 / 编辑 / 启用禁用 / 删除；Adapter 来自 Adapter Registry；可执行文件的配置值与自动检测结果；能力、可用权限档位、沙箱信息 |
+| Agents | 新增 / 编辑 / 启用禁用 / 删除；Adapter 来自 Adapter Registry；可执行文件的配置值与自动检测结果；模型从该 CLI 自身的模型列表中选择（含上下文窗口与额度倍率，可切换为自定义手填）、思考强度、上下文窗口（按 Adapter 支持范围提供下拉或数字输入，并显示将要生成的参数与未设置项的 CLI 默认值）；能力、可用权限档位、沙箱信息 |
 | 项目 | 添加仓库、Git 状态、Supervisor / Worker / 默认权限、各 MCP Client 的注册状态与实际启动参数、注册 / 更新 / 卸载、Supervisor Prompt |
 | 任务 | 按项目、Agent、状态筛选；详情含原始任务、Worker 摘要（标注不可信）、错误与警告、四部分 Outcome、日志、修改文件、Diff、worktree；可选 5 秒自动刷新 |
 | 权限 | 全局默认权限；每个 Agent 三个档位是否可用、CLI 约束、操作系统隔离；Antigravity 无沙箱执行开关 |
 | 设置 | 并发数、默认超时、数据目录、Worktree 根目录、自动清理、Manager 端口；保存、重新加载、恢复默认、备份、恢复 |
 
 删除 Agent 只删除 `[agents.<id>]`，不卸载 CLI，不改动其账户或历史；被项目引用的 Agent 不能删除。没有 Adapter 的 Agent 会被拒绝并提示先实现 Adapter。
+
+模型调优的三个字段与 MCP 侧完全同源：页面上的可选值来自 Adapter 的声明，保存时用与派发相同的校验（CLI 不支持的能力会被拒绝），「实际生效」一行显示未设置项来自 CLI 自身配置还是无法读取。详见 [configuration.md §模型调优](configuration.md#模型调优模型--思考强度--上下文窗口)。
+
+模型下拉的候选来自各 CLI 自己的列表命令（`codex debug models`、`kiro-cli chat --list-models --format json`、`agy models`、`codebuddy --help`），需要 2–8 秒，所以不在页面加载时执行：首次打开是手填输入框，点「读取可用模型」后写入 `<数据目录>\models-cache.json` 并缓存（超过 7 天标记为过期），之后就是下拉框。列表外的模型（例如代理网关的自定义名）选「自定义（手填模型名）」。新增 Agent 时还不知道 Adapter，因此仍为手填。
 
 ## 4. 任务操作
 

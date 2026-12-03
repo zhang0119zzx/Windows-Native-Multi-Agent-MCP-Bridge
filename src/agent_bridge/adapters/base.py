@@ -13,12 +13,15 @@ import json
 import logging
 import os
 import re
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Protocol
 
-from ..config import AgentConfig, BridgeConfig
+from pydantic import BaseModel, Field
+
+from ..config import MODEL_NAME_RE, AgentConfig, BridgeConfig
 from ..errors import BridgeError
 from ..models import AgentCapabilities, AgentEvent, AgentHealth, FailureKind, QuotaInfo, RunOutcome, iso, utcnow
 from ..processes.windows import ManagedProcess, ResolvedExecutable, job_name_for, resolve_executable, run_simple
@@ -45,6 +48,18 @@ def epoch_iso(value: Any) -> str | None:
 
 
 @dataclass
+class RunProgress:
+    """Mutable snapshot of a run, filled in by the adapter while it parses output.
+
+    The scheduler keeps this object outside ``adapter.run()`` so that a run cut short — timeout,
+    cancellation — can still report what the worker had already produced. Without it a timeout
+    discards the model's whole answer even when the CLI had streamed most of it."""
+
+    summary: str | None = None
+    session_id: str | None = None
+
+
+@dataclass
 class RunRequest:
     task_id: str
     agent_id: str
@@ -52,8 +67,11 @@ class RunRequest:
     cwd: Path
     permission_profile: str
     model: str | None = None
+    reasoning_effort: str | None = None
+    context_window: int | None = None
     resume_session_id: str | None = None
     env: dict[str, str] = field(default_factory=dict)
+    progress: RunProgress = field(default_factory=RunProgress)
 
 
 @dataclass
@@ -94,6 +112,33 @@ class SecurityOption:
     requires_confirmation: bool
     description: str
     risk: str = ""
+
+
+class KnobSupport(BaseModel):
+    """Whether one run-time model knob can be passed to this CLI, and within which values.
+
+    ``supported = False`` means AgentBridge refuses a value instead of silently ignoring it:
+    the whole point of these knobs is that the supervisor can see what the worker will run with.
+    """
+
+    supported: bool
+    #: closed set of accepted labels (reasoning effort)
+    allowed: list[str] = Field(default_factory=list)
+    #: inclusive token range (context window)
+    minimum: int | None = None
+    maximum: int | None = None
+    #: what the knob actually does in this CLI, and why it is unavailable when supported is False
+    note: str | None = None
+    #: CLI switch the value ends up in, e.g. "-c model_reasoning_effort=high" or "--effort high"
+    switch: str | None = None
+
+
+class TuningSupport(BaseModel):
+    """The three knobs a supervisor needs in order to know how a worker will run."""
+
+    model: KnobSupport
+    reasoning_effort: KnobSupport
+    context_window: KnobSupport
 
 
 class EventSink(Protocol):
@@ -162,6 +207,14 @@ class BaseAgentAdapter(ABC):
     #: i.e. which project-level MCP config file the Manager registers AgentBridge in. None = the
     #: agent can only be a worker until its registration format is added.
     mcp_client: ClassVar[str | None] = None
+    #: reasoning-effort labels this CLI accepts (empty = it has no such switch)
+    effort_values: ClassVar[tuple[str, ...]] = ()
+    #: inclusive token range for an explicit context window (None = the CLI has no such switch)
+    context_window_range: ClassVar[tuple[int, int] | None] = None
+    #: what ``context_window`` maps to in this CLI (shown in Manager and list_agents)
+    context_window_note: ClassVar[str] = ""
+    #: argv prefix for the model name
+    model_switch: ClassVar[tuple[str, ...]] = ("--model",)
 
     def __init__(self, agent_id: str, config: AgentConfig, bridge_config: BridgeConfig) -> None:
         self.agent_id = agent_id
@@ -179,6 +232,148 @@ class BaseAgentAdapter(ABC):
     def security_options(self) -> list[SecurityOption]:
         """User-switchable boolean security options (none by default)."""
         return []
+
+    # ------------------------------------------------------------------ model tuning
+    def tuning_support(self) -> TuningSupport:
+        """Which of model / reasoning effort / context window this CLI can be told to use."""
+        efforts = list(self.effort_values)
+        window = self.context_window_range
+        return TuningSupport(
+            model=KnobSupport(supported=True, note="每次任务都可用 dispatch_task 的 model 覆盖", switch=" ".join(self.model_switch)),
+            reasoning_effort=KnobSupport(
+                supported=bool(efforts), allowed=efforts,
+                note=None if efforts else f"{self.adapter_name} CLI 没有设置思考强度的参数；AgentBridge 不会假装设置成功",
+                switch=" ".join(self._effort_args_template()) if efforts else None,
+            ),
+            context_window=KnobSupport(
+                supported=window is not None,
+                minimum=window[0] if window else None,
+                maximum=window[1] if window else None,
+                note=self.context_window_note or (None if window else f"{self.adapter_name} CLI 没有设置上下文窗口的参数"),
+                switch=" ".join(self._context_window_args_template()) if window else None,
+            ),
+        )
+
+    def _effort_args_template(self) -> list[str]:
+        """Example argv for the reasoning-effort knob (only used for display)."""
+        return ["--effort", "<level>"]
+
+    def _context_window_args_template(self) -> list[str]:
+        """Example argv for the context-window knob (only used for display)."""
+        return ["<tokens>"]
+
+    def check_tuning(self, model: str | None = None, reasoning_effort: str | None = None,
+                     context_window: int | None = None) -> None:
+        """Reject knobs this CLI cannot honour instead of silently dropping them."""
+        support = self.tuning_support()
+        if model and not MODEL_NAME_RE.match(model):
+            raise BridgeError("invalid_model", f"model name has unexpected characters: {model!r}")
+        if reasoning_effort:
+            knob = support.reasoning_effort
+            if not knob.supported:
+                raise BridgeError("capability_not_supported", f"agent {self.agent_id!r} ({self.adapter_name}) 无法设置思考强度：{knob.note}")
+            if reasoning_effort not in knob.allowed:
+                raise BridgeError(
+                    "invalid_argument",
+                    f"reasoning_effort {reasoning_effort!r} 不受 {self.adapter_name} 支持；可选：{', '.join(knob.allowed)}"
+                    "（其他取值可通过 [agents.<id>.extra_args] 自行传入）",
+                )
+        if context_window is not None:
+            knob = support.context_window
+            if not knob.supported:
+                raise BridgeError("capability_not_supported", f"agent {self.agent_id!r} ({self.adapter_name}) 无法设置上下文窗口：{knob.note}")
+            if knob.minimum is not None and not knob.minimum <= context_window <= (knob.maximum or context_window):
+                raise BridgeError(
+                    "invalid_argument",
+                    f"context_window={context_window} 超出 {self.adapter_name} 实际可生效的范围 "
+                    f"{knob.minimum}–{knob.maximum}：超过模型上限的部分会被静默钳制，填了也不会生效。"
+                    "确需尝试更大值请用 [agents.<id>.extra_args] 直接传 CLI 参数",
+                )
+
+    def effort_args(self, effort: str) -> list[str]:
+        """argv for one reasoning-effort label (validated by check_tuning first)."""
+        return ["--effort", effort]
+
+    def context_window_args(self, tokens: int) -> list[str]:
+        """argv for an explicit context window; adapters without the switch never get here."""
+        raise BridgeError("capability_not_supported", f"adapter {self.adapter_name!r} cannot set a context window")
+
+    def tuning_args(self, model: str | None, reasoning_effort: str | None, context_window: int | None) -> list[str]:
+        """All model-tuning argv for one run, in a stable order: model, effort, context window."""
+        self.check_tuning(model, reasoning_effort, context_window)
+        args: list[str] = []
+        if model:
+            args += [*self.model_switch, model]
+        if reasoning_effort:
+            args += self.effort_args(reasoning_effort)
+        if context_window is not None:
+            args += self.context_window_args(context_window)
+        return args
+
+    def resolved_tuning(self, request: RunRequest) -> tuple[str | None, str | None, int | None]:
+        """Per-task value if the task set one, else the agent's configured default."""
+        return (
+            request.model or self.config.model,
+            request.reasoning_effort or self.config.reasoning_effort,
+            request.context_window if request.context_window is not None else self.config.context_window,
+        )
+
+    def tuning_args_for(self, request: RunRequest) -> list[str]:
+        return self.tuning_args(*self.resolved_tuning(request))
+
+    def cli_defaults(self) -> dict[str, Any]:
+        """What the CLI itself would use when AgentBridge sets nothing (empty = cannot tell)."""
+        return {}
+
+    async def available_models(self, timeout: float = 40.0) -> list[dict[str, Any]]:
+        """Model choices the CLI itself reports, for the Manager's model picker.
+
+        Each item: ``{"id", "label", "context_window", "max_context_window", "note"}``; missing
+        keys are None. Empty list = this CLI has no way to list models (the Manager then keeps a
+        free-text field). Never raises for a merely missing/unparsable list: the caller decides.
+        """
+        return []
+
+    def effective_tuning(self) -> dict[str, Any]:
+        """Configured values plus what will actually be used — the answer to "what is unknown".
+
+        ``configured`` comes from ``[agents.<id>]``; ``effective`` falls back to what the CLI's
+        own configuration says when the adapter can read it. ``None`` with a note means "the CLI
+        decides and AgentBridge cannot see it", which is reported honestly rather than guessed.
+        """
+        support = self.tuning_support().model_dump()
+        defaults = self.cli_defaults()
+        out: dict[str, Any] = {}
+        for key, configured in (("model", self.config.model),
+                                ("reasoning_effort", self.config.reasoning_effort),
+                                ("context_window", self.config.context_window)):
+            knob = support[key]
+            entry: dict[str, Any] = {"configured": configured, "supported": knob["supported"],
+                                     "task_override": knob["supported"]}
+            if knob["allowed"]:
+                entry["allowed"] = knob["allowed"]
+            if knob["minimum"] is not None:
+                entry["range"] = [knob["minimum"], knob["maximum"]]
+            if knob["switch"]:
+                entry["switch"] = knob["switch"]
+            if not knob["supported"]:
+                entry["note"] = knob["note"]
+            elif configured is not None:
+                entry["effective"] = configured
+                entry["source"] = "agents.toml"
+            elif defaults.get(key) is not None:
+                entry["effective"] = defaults[key]
+                entry["source"] = defaults.get("source") or "CLI 自身配置"
+                # the CLI may clamp or reinterpret its own value (e.g. codex caps the window)
+                if defaults.get(f"{key}_note"):
+                    entry["note"] = defaults[f"{key}_note"]
+            else:
+                entry["effective"] = None
+                entry["source"] = "CLI 默认（AgentBridge 无法读取）"
+                if defaults.get("note"):
+                    entry["note"] = defaults["note"]
+            out[key] = entry
+        return out
 
     #: official install locations tried when the executable is not configured explicitly and is
     #: not on PATH (an MCP client started before the CLI was installed keeps its old PATH).
@@ -340,8 +535,10 @@ class BaseAgentAdapter(ABC):
         state = self.new_state()
         await sink.process_started(process.pid, process.create_time)
         await sink.raw("command", " ".join([exe.path, *spec.args]))
+        last_sync = 0.0
 
         async def pump(lines, stream: str, parser) -> None:
+            nonlocal last_sync
             async for line in lines:
                 await sink.raw(stream, line)
                 try:
@@ -353,6 +550,11 @@ class BaseAgentAdapter(ABC):
                     await sink.emit(event)
                 if state.session_id and state.session_id != getattr(sink, "session_id", None):
                     await sink.session(state.session_id)
+                # Throttled: adapters may re-join the whole answer, so keep it off the hot path.
+                now = time.monotonic()
+                if now - last_sync >= 2.0:
+                    last_sync = now
+                    self.sync_progress(request, state)
 
         stdout_task = asyncio.create_task(pump(process.stdout_lines(), "stdout", self.parse_stdout_line))
         stderr_task = asyncio.create_task(pump(process.stderr_lines(), "stderr", self.parse_stderr_line))
@@ -377,6 +579,9 @@ class BaseAgentAdapter(ABC):
                 )
             return outcome
         finally:
+            # First, before any await: a cancellation may abort the cleanup below, and the
+            # scheduler needs this snapshot to report partial work instead of losing it.
+            self.sync_progress(request, state)
             await process.terminate_tree()
             for task in (stdout_task, stderr_task):
                 if not task.done():
@@ -385,6 +590,20 @@ class BaseAgentAdapter(ABC):
             process.close()
 
     # ------------------------------------------------------------------ helpers
+    def partial_text(self, state: ParseState) -> str | None:
+        """Best text produced so far, used when the run is cut short (timeout / cancellation).
+
+        Adapters that stream into their own buffer (``state.extra["chunks"]``) override this."""
+        return state.final_text or (state.messages[-1] if state.messages else None)
+
+    def sync_progress(self, request: RunRequest, state: ParseState) -> None:
+        """Publish the current snapshot so the scheduler can keep it if this run is killed."""
+        text = self.partial_text(state)
+        if text:
+            request.progress.summary = text
+        if state.session_id:
+            request.progress.session_id = state.session_id
+
     def outcome_from_state(self, state: ParseState, exit_code: int | None) -> RunOutcome:
         """Generic conclusion used by adapters after their specific checks."""
         summary = state.final_text or (state.messages[-1] if state.messages else None)

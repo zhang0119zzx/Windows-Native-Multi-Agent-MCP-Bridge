@@ -58,6 +58,15 @@
     sync();
   }
 
+  // Same pattern for the model picker: the free-text field only shows for "自定义…".
+  var modelSelect = document.getElementById("model-select");
+  var modelCustomRow = document.getElementById("model-custom-row");
+  if (modelSelect && modelCustomRow) {
+    var syncModel = function () { modelCustomRow.hidden = modelSelect.value !== "__custom__"; };
+    modelSelect.addEventListener("change", syncModel);
+    syncModel();
+  }
+
   // Optional auto refresh (5 s) on pages marked with data-autorefresh.
   var box = document.getElementById("autorefresh");
   if (box && document.body.hasAttribute("data-autorefresh")) {

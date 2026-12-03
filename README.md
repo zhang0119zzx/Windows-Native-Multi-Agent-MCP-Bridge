@@ -51,7 +51,7 @@ scripts\doctor.ps1 -McpTest                                                     
 
 | Tool | 用途 |
 | --- | --- |
-| `list_agents` | 已注册的 Agent、能力、权限档位，以及是否可派发 |
+| `list_agents` | 已注册的 Agent、能力、权限档位、是否可派发，以及 `tuning`：该 Worker 实际使用的模型、思考强度、上下文窗口与可用取值 |
 | `health_check` | 实时检测 Bridge 与各 CLI（路径、版本、登录状态） |
 | `dispatch_task` / `dispatch_batch` | 异步派发，立即返回 task_id |
 | `list_tasks` / `get_task_status` / `get_task_result` / `get_task_logs` | 查询（日志分页） |
@@ -75,6 +75,19 @@ scripts\doctor.ps1 -McpTest                                                     
 | `custom` | 你在配置中显式指定的参数。全权限参数默认被拒绝 |
 
 `allowed_paths` 是给 Worker 的指令加事后 Diff 审计，不是强制访问控制。每个任务实际受到的约束列在 `get_task_result.enforcement` 中。每个 Agent 在各档位下的具体行为见[兼容性矩阵 §4](docs/agent-compatibility.md)。
+
+## 模型调优（模型 / 思考强度 / 上下文窗口）
+
+三者在 `[agents.<id>]` 中为每个 Agent 设默认值，Supervisor 也可以在派发时按任务覆盖（`dispatch_task(model=…, reasoning_effort=…, context_window=…)`）。`list_agents` 的 `tuning` 字段给出**实际生效值、来源、可选值与对应的 CLI 参数**，`get_task_result.tuning` 给出该任务实际使用的值——不需要猜。
+
+| Adapter | 模型 | 思考强度 | 上下文窗口 |
+| --- | --- | --- | --- |
+| codex | `-m` | `-c model_reasoning_effort`（low / medium / high / xhigh / max / ultra） | `-c model_context_window`（8000–872000，同时按 80% 设 `model_auto_compact_token_limit`） |
+| kiro | `--model` | `--effort`（low / medium / high / xhigh / max） | 不支持（无对应参数，明确报 `capability_not_supported`） |
+| antigravity | `--model` | `--effort`（low / medium / high / xhigh / max） | 不支持（同上） |
+| codebuddy | `--model` | `--effort`（minimal / low / medium / high / xhigh / max） | `--autocompact`（100k–1M，是自动压缩阈值，不是模型窗口本身） |
+
+CLI 不支持的能力不会被静默忽略：派发返回 `[capability_not_supported]`，Manager 保存时也会拒绝。未设置时，Codex 的默认值会从 `~/.codex/config.toml` 读出并显示；Kiro / Antigravity 无法读取的项会明确显示「CLI 默认（无法读取）」而不是猜一个值。Manager 的模型字段可以直接从 CLI 自身的模型列表里选（`codex debug models`、`kiro-cli chat --list-models`、`agy models`、`codebuddy --help`），也可以手填列表外的名字。详见[配置 §模型调优](docs/configuration.md#模型调优模型--思考强度--上下文窗口)。
 
 ## 开发与测试
 

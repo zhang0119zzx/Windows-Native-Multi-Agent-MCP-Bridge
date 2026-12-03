@@ -12,7 +12,7 @@ from typing import Any
 from ..models import TaskRecord, TaskStatus, iso, utcnow
 from ..scheduler.lifecycle import ACTIVE_STATES, predecessors
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     acceptance_criteria TEXT NOT NULL DEFAULT '[]',
     timeout_seconds INTEGER NOT NULL,
     model TEXT,
+    reasoning_effort TEXT,
+    context_window INTEGER,
     session_id TEXT,
     pid INTEGER,
     pid_created REAL,
@@ -82,6 +84,8 @@ CREATE TABLE IF NOT EXISTS instances (
 """
 
 _INSTANCE_COLUMNS_V3 = ("project", "config_path", "config_digest")
+#: columns added in v4: the worker's reasoning effort and context window (audit + resume/retry)
+_TASK_COLUMNS_V4 = (("reasoning_effort", "TEXT"), ("context_window", "INTEGER"))
 
 _JSON_LIST_FIELDS = ("allowed_paths", "acceptance_criteria", "warnings", "changed_files")
 _JSON_OBJ_FIELDS = ("usage",)
@@ -103,18 +107,20 @@ class Storage:
             self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     def _migrate(self) -> None:
-        """Add columns introduced after a database was created (v1 -> v2 -> v3)."""
-        for table, columns in (("tasks", ("agent_status", "agent_reported")), ("instances", _INSTANCE_COLUMNS_V3)):
+        """Add columns introduced after a database was created (v1 -> v2 -> v3 -> v4)."""
+        legacy = [("tasks", col, "TEXT") for col in ("agent_status", "agent_reported")]
+        legacy += [("instances", col, "TEXT") for col in _INSTANCE_COLUMNS_V3]
+        legacy += [("tasks", col, kind) for col, kind in _TASK_COLUMNS_V4]
+        for table, column, kind in legacy:
             existing = {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})")}
-            for column in columns:
-                if column in existing:
-                    continue
-                try:
-                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
-                except sqlite3.OperationalError as exc:
-                    # another bridge process sharing the data dir migrated at the same moment
-                    if "duplicate column" not in str(exc).lower():
-                        raise
+            if column in existing:
+                continue
+            try:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            except sqlite3.OperationalError as exc:
+                # another bridge process sharing the data dir migrated at the same moment
+                if "duplicate column" not in str(exc).lower():
+                    raise
 
     def close(self) -> None:
         with self._lock:

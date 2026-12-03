@@ -2,9 +2,18 @@
 {% from "_macros.html" import csrf_field, health_badge, login_badge, yesno, sandbox_badge with context %}
 {% block title %}{{ row.id }}{% endblock %}
 {% block content %}
+{# defaults keep the page working while a running Manager has not been restarted yet #}
+{% set models = models|default([]) %}
+{% set models_fetched = models_fetched|default(None) %}
+{% set models_stale = models_stale|default(False) %}
+{% set model_is_custom = model_is_custom|default(False) %}
 <div class="page-head">
   <div><h1>{{ row.id }}</h1><div class="sub"><a href="/agents">Agents</a> / {{ row.id }} · Adapter {{ row.adapter }}</div></div>
-  <form method="post" action="/health" class="inline-form" data-busy="检测中…">{{ csrf_field() }}<input type="hidden" name="agent" value="{{ row.id }}"><button class="btn btn-primary">健康检查</button></form>
+  <div class="row">
+    <form method="post" action="/agents/{{ row.id }}/models" class="inline-form" data-busy="读取中…（约 5 秒）">{{ csrf_field() }}
+      <button class="btn">{{ "刷新模型列表" if models else "读取可用模型" }}</button></form>
+    <form method="post" action="/health" class="inline-form" data-busy="检测中…">{{ csrf_field() }}<input type="hidden" name="agent" value="{{ row.id }}"><button class="btn btn-primary">健康检查</button></form>
+  </div>
 </div>
 {% if row.error %}<div class="alert alert-error">Adapter 无法加载：{{ row.error }}。需要先完成 Adapter 接入，或改用已注册的 Adapter。</div>{% endif %}
 
@@ -25,13 +34,73 @@
       <div class="help">自动检测结果：{% if row.resolved %}<span class="mono">{{ row.resolved }}</span>{% else %}<span class="badge b-bad">未找到</span>{% endif %}</div>
       <div class="grid grid-2">
         <label class="field"><span>最大并发</span><input type="number" name="max_concurrent_tasks" min="1" max="16" value="{{ row.max_concurrent_tasks }}"></label>
-        <label class="field"><span>模型（可选）</span><input type="text" name="model" value="{{ row.model or '' }}"></label>
+        <label class="field"><span>模型（可选）</span>
+          {% if models %}
+          <select name="model" id="model-select">
+            <option value="">不指定（CLI 默认{% if row.cli_defaults.get('model') %}：{{ row.cli_defaults.get('model') }}{% endif %}）</option>
+            {% for m in models %}
+            <option value="{{ m.id }}" {{ 'selected' if m.id == row.model else '' }}>
+              {{ m.label or m.id }}{% if m.label and m.label != m.id %}（{{ m.id }}）{% endif %}{% if m.context_window %} · 默认窗口 {{ m.context_window }}{% endif %}{% if m.max_context_window %} / 上限 {{ m.max_context_window }}{% endif %}{% if m.note %} · {{ m.note }}{% endif %}
+            </option>
+            {% endfor %}
+            <option value="__custom__" {{ 'selected' if model_is_custom or (row.model and not models) else '' }}>自定义（手填模型名）</option>
+          </select>
+          {% else %}
+          <input type="text" name="model" value="{{ row.model or '' }}" placeholder="{{ row.cli_defaults.get('model') or 'CLI 默认' }}">
+          {% endif %}
+        </label>
+      </div>
+      {% if models %}
+      <label class="field" id="model-custom-row"><span>自定义模型名</span>
+        <input type="text" name="model_custom" value="{{ row.model if model_is_custom else '' }}" placeholder="例如代理网关上的模型名"></label>
+      <div class="help">
+        模型列表来自该 CLI 自身（{{ models|length }} 个），读取于 {{ models_fetched|localtime }}{% if models_stale %} <span class="badge b-warn">已过期，建议刷新</span>{% endif %}。
+        列表外的模型请选「自定义」手填。
+      </div>
+      {% endif %}
+      {% set eff = row.tuning.reasoning_effort if row.tuning else None %}
+      {% set win = row.tuning.context_window if row.tuning else None %}
+      <div class="grid grid-2">
+        <label class="field"><span>思考强度（reasoning effort）</span>
+          {% if eff and eff.supported %}
+          <select name="reasoning_effort">
+            <option value="">不指定（CLI 默认{% if row.cli_defaults.get('reasoning_effort') %}：{{ row.cli_defaults.get('reasoning_effort') }}{% endif %}）</option>
+            {% for v in eff.allowed %}<option value="{{ v }}" {{ 'selected' if v == row.reasoning_effort else '' }}>{{ v }}</option>{% endfor %}
+          </select>
+          {% else %}
+          <input type="text" value="此 CLI 不支持" disabled>
+          {% endif %}
+        </label>
+        <label class="field"><span>上下文窗口（tokens，可选）</span>
+          {% if win and win.supported %}
+          <input type="number" name="context_window" min="{{ win.minimum }}" max="{{ win.maximum }}" step="1000"
+                 value="{{ row.context_window if row.context_window is not none else '' }}"
+                 placeholder="{{ win.minimum }}–{{ win.maximum }}{% if row.cli_defaults.get('context_window') %}，CLI 默认 {{ row.cli_defaults.get('context_window') }}{% endif %}">
+          {% else %}
+          <input type="text" value="此 CLI 不支持" disabled>
+          {% endif %}
+        </label>
+      </div>
+      <div class="help">
+        {% if eff and not eff.supported %}<div>思考强度：{{ eff.note }}</div>{% endif %}
+        {% if win and not win.supported %}<div>上下文窗口：{{ win.note }}</div>{% endif %}
+        {% if win and win.supported %}<div>上下文窗口对应 <code>{{ win.switch }}</code>：{{ win.note }}</div>{% endif %}
+        <div>实际生效：模型 <strong>{{ row.model or row.cli_defaults.get('model') or 'CLI 默认' }}</strong>
+          · 思考强度 <strong>{{ row.reasoning_effort or row.cli_defaults.get('reasoning_effort') or 'CLI 默认' }}</strong>
+          · 上下文窗口 <strong>{{ row.context_window or row.cli_defaults.get('context_window') or 'CLI 默认' }}</strong>
+          {% if row.cli_defaults.get('source') %}<span class="muted">（未设置项来自 {{ row.cli_defaults.get('source') }}）</span>{% endif %}</div>
+        {% if win and win.supported %}
+        <div>优先级：任务参数 <code>dispatch_task(context_window=…)</code> &gt; 这里的值 &gt; CLI 自身配置 &gt; 模型默认窗口。填超过模型上限（Codex 为 {{ win.maximum }}）会被拒绝；上限内 Codex 仍会按 <code>min(值, 上限) × 95%</code> 生效（最多 {{ (win.maximum * 0.95)|int if win.maximum else '—' }}）。</div>
+        {% endif %}
+        <div>Supervisor 可在派发时按任务覆盖：<code>dispatch_task(model=…, reasoning_effort=…, context_window=…)</code>。</div>
+        {% if row.tuning_error %}<div class="badge b-bad">当前配置会被派发拒绝：{{ row.tuning_error }}</div>{% endif %}
       </div>
       <label class="check"><input type="checkbox" name="enabled" {{ 'checked' if row.enabled else '' }}> 启用（禁用后不能接收任务；作为 Supervisor 不受影响）</label>
       <button class="btn btn-primary">保存</button>
     </form>
     <h3>高级选项（只读）</h3>
     <div class="kv small">
+      <div>模型参数</div><div class="mono">{{ row.tuning_args|pretty if row.tuning_args is not none else "—" }}</div>
       <div>extra_args</div><div class="mono">{{ row.extra_args|pretty }}</div>
       <div>permission_args</div><div class="mono">{{ row.permission_args|pretty }}</div>
       <div>options</div><div class="mono">{{ row.options|pretty }}</div>

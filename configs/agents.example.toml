@@ -28,7 +28,10 @@ adapter = "codex"
 # with npm may be older than ~/.codex/config.toml; set an absolute path here to pin a specific CLI.
 executable = "%LOCALAPPDATA%\\OpenAI\\Codex\\bin\\*\\codex.exe"
 max_concurrent_tasks = 1
-# model = "gpt-6.2-sol"
+# Model tuning (a supervisor may override all three per task). Unset = the CLI's own default.
+# model = "gpt-6.2-sol"                    # -m
+# reasoning_effort = "xhigh"               # -c model_reasoning_effort: low|medium|high|xhigh|max|ultra
+# context_window = 400000                  # -c model_context_window (8000-872000 = model ceiling), 80% auto-compact
 # options = { disable_bridge_mcp = true }   # disable AgentBridge MCP servers inside Codex workers (default true)
 
 [agents.kiro]
@@ -37,6 +40,7 @@ adapter = "kiro"
 # Not on PATH -> falls back to the official install location %LOCALAPPDATA%\Kiro-Cli\kiro-cli.exe
 executable = "kiro-cli"
 max_concurrent_tasks = 1
+# reasoning_effort = "high"                # --effort: low|medium|high|xhigh|max (no context_window: the CLI has no such switch)
 # Permission profiles are generated Kiro agent profiles (~/.kiro/agents/agentbridge-*.json).
 # restricted_exec only: shell command patterns allowed (Kiro syntax, * = any characters); all others denied.
 # options = { exec_commands = ["python *", "npm test*", "git status*"] }
@@ -50,6 +54,7 @@ adapter = "antigravity"
 # Not on PATH -> falls back to the official install location %LOCALAPPDATA%\agy\bin\agy.exe
 executable = "agy"
 max_concurrent_tasks = 1
+# reasoning_effort = "high"                # --effort: low|medium|high|xhigh|max (no context_window: the CLI has no such switch)
 # restricted_exec needs agy's terminal sandbox (Windows 11 24H2+). On older Windows it is refused unless you
 # accept that allow-listed commands run WITHOUT OS isolation:
 # options = { allow_unsandboxed_exec = false }
@@ -63,6 +68,8 @@ adapter = "codebuddy"
 # Not on PATH -> falls back to %APPDATA%\npm\codebuddy.cmd
 executable = "codebuddy"
 max_concurrent_tasks = 1
+# reasoning_effort = "high"                # --effort: minimal|low|medium|high|xhigh|max
+# context_window = 200000                  # --autocompact (100000-1000000): compaction threshold, not the model window
 # Profiles: read_only, workspace_write. restricted_exec is refused: CodeBuddy has no local OS sandbox on Windows.
 # workspace_write edits are approved by an AgentBridge hook only inside the worktree (see docs/agent-compatibility.md).
 # Health check login probe = one minimal model request (~3000 input tokens); a success is cached for an hour:

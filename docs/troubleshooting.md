@@ -30,6 +30,8 @@
 | `[recursive_dispatch_forbidden]` | 这个 Bridge 是被某个 Worker 间接启动的；Worker 不允许继续派发 |
 | `[self_dispatch_forbidden]` | 目标 Agent 就是当前 Supervisor |
 | `wait_tasks` 超时报错 | MCP Client 自身有工具超时（Codex 默认 60 秒）。把 `timeout_seconds` 设为 30 左右并多次调用，或在 Codex 配置中为该 Server 设置 `tool_timeout_sec` |
+| 任务 `timed_out`，`summary` 以 `[partial]` 开头 | Supervisor 给的 `timeout_seconds` 不够：Worker 被打断前的内容已保留。用 `resume_task` 只补缺口（同一会话，不重跑整任务），或重派时按工作量给足预算（只读跨应用审计 600–900，单文件改动 300） |
+| 任务 `timed_out` 且 `summary` 为空 | Worker 到超时时还没开始输出（多为启动慢或在长时间思考）。优先加预算；`get_task_logs(source="stdout")` 可确认它停在哪一步 |
 | 重启后任务显示 `interrupted` | Bridge 退出时任务未完成（Client 断开或崩溃）。若有 `session_id` 可 `resume_task`，否则 `retry_task` |
 | Kiro / Antigravity 结果里有 `unrecognized ... event types` 警告 | CLI 输出了 Adapter 尚未识别的事件类型；功能不受影响，请把 `logs\tasks\<id>\stdout.log` 片段反馈以完善解析 |
 

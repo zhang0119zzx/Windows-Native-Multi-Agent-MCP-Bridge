@@ -6,6 +6,8 @@ value cannot be determined it is reported as unknown rather than guessed.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -19,14 +21,17 @@ from ..config import (
     AGENT_ID_RE,
     DEFAULT_MANAGER_PORT,
     DEFAULT_PROFILE_CHOICES,
+    EFFORT_NAME_RE,
+    MODEL_NAME_RE,
     PROJECT_ID_RE,
+    AgentConfig,
     BridgeConfig,
     BridgeSettings,
     ProjectConfig,
     WorkspaceSettings,
 )
 from ..errors import BridgeError
-from ..models import TaskRecord
+from ..models import TaskRecord, iso, utcnow
 from ..security.permissions import ensure_no_dangerous_args, redact_obj
 from ..workspace.git_worktree import WorktreeManager, run_git
 from .config_store import agents_table, child, set_value
@@ -34,7 +39,6 @@ from .registration import CLIENTS, REPO_ROOT, Expected, codex_trust, norm, read_
 
 TASK_ID_RE = re.compile(r"^task_\d{14}_[0-9a-f]{8}$")
 _ADAPTER_REF_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*(:[A-Za-z_][A-Za-z0-9_]*)?$")
-_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,199}$")
 
 PROFILE_LABELS = {
     "read_only": "read_only（只读分析）",
@@ -113,6 +117,11 @@ def agent_rows(config: BridgeConfig, health: dict[str, dict[str, Any]]) -> list[
             "resolved": resolved.path if resolved else None,
             "max_concurrent_tasks": entry.config.max_concurrent_tasks,
             "model": entry.config.model,
+            "reasoning_effort": entry.config.reasoning_effort,
+            "context_window": entry.config.context_window,
+            # which knobs the adapter can honour, and what the CLI would use when unset
+            "tuning": adapter.tuning_support().model_dump() if adapter else None,
+            "cli_defaults": adapter.cli_defaults() if adapter else {},
             "mcp_client": adapter.mcp_client if adapter and adapter.mcp_client in CLIENTS else None,
             "health": health.get(agent_id),
             "extra_args": redact_obj(list(entry.config.extra_args)),
@@ -123,6 +132,14 @@ def agent_rows(config: BridgeConfig, health: dict[str, dict[str, Any]]) -> list[
             "profiles": [],
         }
         if adapter:
+            try:
+                # Exactly the argv the dispatcher will add for this agent's configured values.
+                row["tuning_args"] = adapter.tuning_args(entry.config.model, entry.config.reasoning_effort,
+                                                         entry.config.context_window)
+                row["tuning_error"] = None
+            except BridgeError as exc:
+                row["tuning_args"] = None
+                row["tuning_error"] = f"[{exc.code}] {exc.message}"
             for profile in DEFAULT_PROFILE_CHOICES:
                 ok, reason = profile_status(adapter, config, profile)
                 row["profiles"].append({"name": profile, "ok": ok, "reason": reason,
@@ -131,14 +148,14 @@ def agent_rows(config: BridgeConfig, health: dict[str, dict[str, Any]]) -> list[
     return rows
 
 
-def _agent_fields(form: dict[str, str]) -> dict[str, Any]:
+def _agent_fields(form: dict[str, str], agent_id: str) -> dict[str, Any]:
     adapter = (form.get("adapter") or "").strip()
     if adapter == "__custom__":
         adapter = (form.get("adapter_custom") or "").strip()
     if not adapter or not _ADAPTER_REF_RE.match(adapter):
         raise BridgeError("invalid_argument", "请选择 Adapter，或填写 package.module:ClassName")
     try:
-        load_adapter_class(adapter)
+        adapter_cls = load_adapter_class(adapter)
     except BridgeError as exc:
         raise BridgeError(
             "adapter_not_available",
@@ -150,25 +167,44 @@ def _agent_fields(form: dict[str, str]) -> dict[str, Any]:
     except ValueError as exc:
         raise BridgeError("invalid_argument", "并发上限必须是整数") from exc
     model = _clean_text(form.get("model"), "模型名", 200)
-    if model and not _MODEL_RE.match(model):
+    if model == "__custom__":
+        # the picker's "自定义…" option reveals a text field; the value itself comes from there
+        model = _clean_text(form.get("model_custom"), "模型名", 200)
+    if model and not MODEL_NAME_RE.match(model):
         raise BridgeError("invalid_argument", f"模型名含有非法字符：{model!r}")
+    effort = _clean_text(form.get("reasoning_effort"), "思考强度", 32)
+    if effort and not EFFORT_NAME_RE.match(effort):
+        raise BridgeError("invalid_argument", f"思考强度取值不合法：{effort!r}（小写字母、数字、- 或 _）")
+    raw_window = (form.get("context_window") or "").strip()
+    try:
+        window = int(raw_window) if raw_window else None
+    except ValueError as exc:
+        raise BridgeError("invalid_argument", "上下文窗口必须是整数（token 数）") from exc
+    if window is not None and not 1000 <= window <= 10_000_000:
+        raise BridgeError("invalid_argument", "上下文窗口必须在 1000–10000000 之间")
+    # Same rules the dispatcher applies: a knob the CLI cannot honour is refused here, not at run time.
+    probe = adapter_cls(agent_id, AgentConfig(adapter=adapter, model=model, reasoning_effort=effort,
+                                              context_window=window), BridgeConfig())
+    probe.check_tuning(model, effort, window)
     return {
         "adapter": adapter,
         "executable": _clean_text(form.get("executable"), "可执行文件"),
         "max_concurrent_tasks": limit,
         "model": model,
+        "reasoning_effort": effort,
+        "context_window": window,
         "enabled": form.get("enabled") == "on",
     }
 
 
 def add_agent(doc: TOMLDocument, form: dict[str, str]) -> str:
     agent_id = check_agent_id((form.get("agent_id") or "").strip())
-    fields = _agent_fields(form)
+    fields = _agent_fields(form, agent_id)
     agents = agents_table(doc)
     if agent_id in agents:
         raise BridgeError("invalid_argument", f"Agent {agent_id!r} 已存在")
     table = tomlkit.table()
-    for key in ("enabled", "adapter", "executable", "max_concurrent_tasks", "model"):
+    for key in ("enabled", "adapter", "executable", "max_concurrent_tasks", "model", "reasoning_effort", "context_window"):
         set_value(table, key, fields[key])
     agents[agent_id] = table
     return agent_id
@@ -178,9 +214,9 @@ def update_agent(doc: TOMLDocument, agent_id: str, form: dict[str, str]) -> None
     agents = agents_table(doc)
     if agent_id not in agents:
         raise BridgeError("unknown_agent", f"Agent {agent_id!r} 不存在")
-    fields = _agent_fields(form)
+    fields = _agent_fields(form, agent_id)
     table = agents[agent_id]
-    for key in ("enabled", "adapter", "executable", "max_concurrent_tasks", "model"):
+    for key in ("enabled", "adapter", "executable", "max_concurrent_tasks", "model", "reasoning_effort", "context_window"):
         set_value(table, key, fields[key])
 
 
@@ -189,6 +225,72 @@ def set_agent_enabled(doc: TOMLDocument, agent_id: str, enabled: bool) -> None:
     if agent_id not in agents:
         raise BridgeError("unknown_agent", f"Agent {agent_id!r} 不存在")
     agents[agent_id]["enabled"] = enabled
+
+
+# ---------------------------------------------------------------------------
+# Model catalog (read from the CLI itself, cached on disk: listing models takes seconds)
+# ---------------------------------------------------------------------------
+
+MODELS_CACHE_FILE = "models-cache.json"
+#: after this age the Manager marks the list as stale (it still works; the user can refresh)
+MODELS_STALE_SECONDS = 7 * 24 * 3600
+
+
+def models_cache_path(config: BridgeConfig) -> Path:
+    return config.data_path / MODELS_CACHE_FILE
+
+
+def read_models_cache(config: BridgeConfig) -> dict[str, dict[str, Any]]:
+    try:
+        data = json.loads(models_cache_path(config).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_models_cache(config: BridgeConfig, cache: dict[str, Any]) -> None:
+    path = models_cache_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def model_choices(config: BridgeConfig, agent_id: str) -> tuple[list[dict[str, Any]], str | None, bool]:
+    """(models, fetched_at, stale) for one agent, from the on-disk cache (never runs the CLI)."""
+    entry = read_models_cache(config).get(agent_id)
+    if not isinstance(entry, dict) or not isinstance(entry.get("models"), list):
+        return [], None, False
+    fetched_at = entry.get("fetched_at") if isinstance(entry.get("fetched_at"), str) else None
+    stale = False
+    if fetched_at:
+        try:
+            from datetime import datetime, timezone
+
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(fetched_at)).total_seconds()
+            stale = age > MODELS_STALE_SECONDS
+        except ValueError:
+            stale = True
+    return entry["models"], fetched_at, stale
+
+
+async def refresh_models(config: BridgeConfig, agent_id: str) -> dict[str, Any]:
+    """Ask the agent's CLI for its model list and cache it. Slow (2-8 s): only from an explicit action."""
+    registry = AgentRegistry(config)
+    entry = registry.get(agent_id)
+    if entry.adapter is None:
+        raise BridgeError("config_error", f"Agent {agent_id!r} 的 Adapter 无法加载：{entry.error}")
+    models = await entry.adapter.available_models()
+    if not models:
+        raise BridgeError(
+            "capability_not_supported",
+            f"{agent_id}（{entry.config.adapter or agent_id}）没有可用的模型列表命令；请直接手填模型名",
+        )
+    record = {"fetched_at": iso(utcnow()), "models": models}
+    cache = read_models_cache(config)
+    cache[agent_id] = record
+    write_models_cache(config, cache)
+    return record
 
 
 def agent_references(config: BridgeConfig, agent_id: str) -> list[str]:
@@ -510,7 +612,7 @@ def supervisor_prompt(config: BridgeConfig, project_id: str, project: ProjectCon
         f"- 你的身份（Supervisor）：`{project.supervisor or '（未选择）'}`\n"
         f"- 可派发的 Worker：{workers}。AgentBridge 会拒绝派发给其他 Agent（`worker_not_allowed`）。\n"
         f"- 未指定 `permission_profile` 时使用：`{profile}`\n"
-        "- 先调用 `list_agents` 确认 Worker 当前是否可派发、支持哪些权限档位。\n"
+        "- 决定派发后，先调用 `list_agents` 确认 Worker 当前是否可派发、支持哪些权限档位。\n"
     )
     return f"{header}\n{body}\n" if body else header
 

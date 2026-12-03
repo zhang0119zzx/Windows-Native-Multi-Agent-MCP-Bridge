@@ -57,8 +57,20 @@ Agent 版本：Codex CLI 0.171.0-alpha.13.2（桌面版内置）、kiro-cli 3.8.
 | 防递归 | ✅ 在 Worker 目录检测 `codex mcp list`，对本次运行禁用 AgentBridge | ✅ 生成的配置 `includeMcpJson: false`，Worker 不加载任何 mcp.json | ✅ 通用防护：命名 Job Object + 环境变量（Worker 内启动的 Bridge 拒绝派发） |
 | 额外 API 费用 | 无（ChatGPT 订阅额度） | 无（Kiro 账户额度，未设置 `KIRO_API_KEY`） | 无（Google 账户额度） |
 
-## 4. 权限档位：实际约束（Worker）
+## 3.1 模型调优（模型 / 思考强度 / 上下文窗口）
 
+三者的取值与对应的 CLI 参数来自各 CLI 自己的 `--help`（本次核对：codex-cli 0.173.0-alpha、kiro-cli 3.8.1、agy 1.5.22、codebuddy 2.188.1），Adapter 把它们翻译成参数；不支持的组合会被拒绝，不会静默忽略。
+
+| 项 | Codex | Kiro | Antigravity | CodeBuddy |
+| --- | --- | --- | --- | --- |
+| 模型 | ✅ `-m <model>` | ✅ `--model <model>` | ✅ `--model <model>` | ✅ `--model <model>`（取值见 CLI 帮助） |
+| 思考强度 | ✅ `-c model_reasoning_effort="…"`：low / medium / high / xhigh / max / ultra（`codex debug models` 的 supported_reasoning_levels，逐模型不同） | ✅ `--effort`：low / medium / high / xhigh / max | ✅ `--effort`：low / medium / high / xhigh / max | ✅ `--effort`：minimal / low / medium / high / xhigh / max |
+| 上下文窗口 | ✅ `-c model_context_window=<n>`（8000–872000），并按 80% 设 `model_auto_compact_token_limit`。⚠️ 配置值只是假设值：运行时受模型 `max_context_window` 限制，再按 95% 生效（本机实测：配置 1000000 → 会话报告 828400，即 872000 × 95%）。`model_auto_compact_token_limit` 高于实际窗口时永不触发 | ❌ 无对应参数 | ❌ 无对应参数 | ⚠️ `--autocompact <n>`（100000–1000000）：自动压缩阈值，不是模型窗口本身 |
+| 未设置时的默认值来源 | 读取 `$CODEX_HOME\config.toml`（默认 `~\.codex\config.toml`）并显示 | 无法读取，显示「CLI 默认（无法读取）」 | 同 Kiro | 同 Kiro |
+
+设置位置：`[agents.<id>]` 的 `model` / `reasoning_effort` / `context_window`（Manager 的 Agent 详情页同样可编辑，并显示将要生成的参数）；Supervisor 可用 `dispatch_task(..., model=, reasoning_effort=, context_window=)` 按任务覆盖。`list_agents.tuning` 与 `get_task_result.tuning` 分别给出「将要使用」和「本次实际使用」的值。
+
+## 4. 权限档位：实际约束（Worker）
 | 档位 | Codex | Kiro | Antigravity |
 | --- | --- | --- | --- |
 | `read_only` | ✅ `sandbox_mode=read-only` | ✅ 生成的 `agentbridge-read-only`：只有读工具，fs_write / shell / mcp / subagent 被 deny（deny 优先于用户自己的 allow 规则） | ✅ `--mode plan`；命令被拒绝 |

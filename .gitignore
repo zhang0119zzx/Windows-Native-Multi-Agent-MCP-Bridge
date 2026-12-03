@@ -30,3 +30,6 @@ Desktop.ini
 # Secrets
 .env
 .env.*
+.workbuddy/
+
+AGENTS.md
